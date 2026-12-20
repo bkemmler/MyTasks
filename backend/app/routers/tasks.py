@@ -104,11 +104,15 @@ async def capture_task(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    repo = _task_repo(db, current_user)
-    texts = _split_if_multi(body.text, body.mode)
-    tasks_out = []
+    tasks = await capture(db, current_user.id, body.text, body.mode)
+    return [_task_to_out(t) for t in tasks]
 
-    for source in texts:
+
+async def capture(db: AsyncSession, user_id: int, text: str, mode: str = "single") -> list:
+    """Create one task per piece of text and queue its LLM job (API and uikit UI)."""
+    repo = TaskRepository(db, user_id)
+    tasks = []
+    for source in _split_if_multi(text, mode):
         title = source[:200].replace("\n", " ").strip()
         task = await repo.create(
             title=title if title else "Unbenannt",
@@ -117,7 +121,7 @@ async def capture_task(
             llm_state="pending",
         )
         job = LLMJob(
-            user_id=current_user.id,
+            user_id=user_id,
             task_id=task.id,
             job_type="capture",
             payload=json.dumps({"task_id": task.id, "source_text": source}),
@@ -126,9 +130,26 @@ async def capture_task(
         db.add(job)
         await db.commit()
         await db.refresh(task, ["subtasks", "task_tags"])
-        tasks_out.append(_task_to_out(task))
+        tasks.append(task)
+    return tasks
 
-    return tasks_out
+
+async def queue_reparse(db: AsyncSession, user_id: int, task) -> None:
+    """Send the task through the LLM again (API and uikit UI); needs source_text."""
+    if not task.source_text:
+        from app.core.exceptions import ValidationError
+
+        raise ValidationError("Task hat keinen source_text")
+
+    task.llm_state = "pending"
+    db.add(LLMJob(
+        user_id=user_id,
+        task_id=task.id,
+        job_type="reparse",
+        payload=json.dumps({"task_id": task.id, "source_text": task.source_text}),
+        state="queued",
+    ))
+    await db.commit()
 
 
 @router.get("/search", response_model=list[TaskOut])
@@ -178,22 +199,7 @@ async def reparse_task(
 ):
     repo = _task_repo(db, current_user)
     task = await repo.get_by_uuid(uuid)
-
-    if not task.source_text:
-        from app.core.exceptions import ValidationError
-
-        raise ValidationError("Task hat keinen source_text")
-
-    task.llm_state = "pending"
-    job = LLMJob(
-        user_id=current_user.id,
-        task_id=task.id,
-        job_type="reparse",
-        payload=json.dumps({"task_id": task.id, "source_text": task.source_text}),
-        state="queued",
-    )
-    db.add(job)
-    await db.commit()
+    await queue_reparse(db, current_user.id, task)
     await db.refresh(task, ["subtasks", "task_tags"])
     return _task_to_out(task)
 

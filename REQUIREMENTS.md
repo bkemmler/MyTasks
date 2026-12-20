@@ -9,11 +9,11 @@ Worker und Datenbank bleiben.
 - ⬜ R1 Die React-Oberfläche wird vollständig durch eine uikit-Oberfläche ersetzt; FastAPI, Worker (LLM, Mail) und DB bleiben.
 - 🔧 R2 Die uikit-App läuft im selben Python-Prozess wie das Backend und ruft Repositories/Services direkt auf (kein HTTP-Umweg). *(Phase 1: Start im Lifespan, DB-Brücke `app.ui.run`; Start über uvicorn geprüft)*
 - ✅ R3 Anmeldung über die uikit-Anmeldeseite, geprüft gegen tasky's Nutzer-DB (`users=check`); keine Selbstregistrierung. *(Name ohne Groß/Klein, Sperre/Fehlzähler wie API)*
-- 🔧 R4 Mandantentrennung: Jede Abfrage und jeder Handler arbeitet nur mit Daten von `app.user` (Konzept 5.4). *(Phase 1: `me.`-Zustand und Sprache getrennt, getestet; Datenabfragen folgen ab Phase 2)*
+- 🔧 R4 Mandantentrennung: Jede Abfrage und jeder Handler arbeitet nur mit Daten von `app.user` (Konzept 5.4). *(`me.`, Sprache, Aufgabenzeilen und Aufgabenaktionen getrennt, getestet; bleibt 🔧 bis alle Phasen drin sind)*
 - ✅ R5 Admin-Rolle über `me.role`; Admin-Handler prüfen die Rolle serverseitig, Ausblenden allein reicht nicht. *(`app.ui.handler(..., admin=True)`)*
 - ✅ R6 Deaktivierte/gelöschte Nutzer werden sofort abgewiesen: jeder Handler prüft „Nutzer aktiv“ (Übergang für G13). *(`app.ui.handler`, auch gesperrte Konten)*
 - ⬜ R7 Android-App nur noch im Pangolin-SSO-Modus; Test hinter Pangolin, dass die uikit-WebSocket durchkommt.
-- 🔧 R8 Sprache DE/EN pro Nutzer, dauerhaft in `User.locale`; Ansicht, Filter und Enter-Modus nur im Speicher (`me.`), nach Neustart Standardwerte. *(Sprache getestet; Ansicht/Filter ab Phase 2)*
+- 🔧 R8 Sprache DE/EN pro Nutzer, dauerhaft in `User.locale`; Ansicht, Filter und Enter-Modus nur im Speicher (`me.`), nach Neustart Standardwerte. *(Sprache getestet; Ansicht/Filter/Erfassungstext in `me.` seit Phase 2)*
 - 🔧 R9 uikit als feste Kopie unter `backend/vendor/uikit/`, Commit-Hash in `UIKIT_VERSION`; kein npm/Node mehr. *(Kopie 0f7bbf4 da, install/update kopieren `vendor/`; npm fällt erst beim Umstieg weg)*
 - ⬜ R9a Übergang: uikit-Oberfläche auf eigenem Port parallel zur React-Oberfläche; erst nach Abnahme zeigt Pangolin auf uikit, dann `frontend/` und npm-Teil aus `install.sh` entfernen.
 - ⬜ R9b `/api/v1` bleibt, lauscht nach dem Umstieg nur auf `127.0.0.1`; FastAPI bleibt Träger von Worker und Health.
@@ -28,17 +28,19 @@ Umsetzungsreihenfolge: R3–R6 → R10–R25 → R30–R31 → R40 → R60–R63
 
 ## Erfassen
 
-- ⬜ R10 Erfassungsfeld (mehrzeilig, max. 5000 Zeichen, Zähler, Fehlertext), Absenden mit Button und Ctrl+Enter.
-- ⬜ R11 Ctrl+K öffnet den Erfassungsdialog mit Fokus im Feld; Escape schließt.
+Phase 2 (0.10.0): Serverseite in `tests/test_ui_tasks.py` getestet; 🔧 heißt hier „Browser-Klicktest offen“ (Tastenkürzel, Fokus, Darstellung).
+
+- 🔧 R10 Erfassungsfeld (mehrzeilig, max. 5000 Zeichen, Zähler, Fehlertext), Absenden mit Button und Ctrl+Enter. *(Zähler, leer/zu lang, Anlage + LLM-Job getestet)*
+- 🔧 R11 Ctrl+K öffnet den Erfassungsdialog mit Fokus im Feld; Escape schließt. *(nur Browser prüfbar)*
 
 ## Aufgabenliste
 
-- ⬜ R20 Ansichten als Reiter: Heute, Morgen, Woche, Nächste, Eingang, Zur Prüfung, Alle (wie `Tasks.tsx:23-32`).
-- ⬜ R21 Filter je Nutzer: Suche, Status, Priorität, Kategorie, Sortierung, „ohne Datum“, „Erledigte zeigen“.
-- ⬜ R22 Seitenweise Tabelle (Row-Provider je `app.user`) mit Titel, Priorität (Badge), Hinweis-Badges (Prüfen, LLM läuft, Wiederholung), Fällig, Kategorie.
-- ⬜ R23 Erledigen über Kontextmenü, Toolbar-Button und Alt+X; 4 s Rückgängig.
-- ⬜ R24 Priorität, Prüfung bestätigen, Neu verarbeiten, Löschen (mit Bestätigung) über Kontextmenü/Toolbar.
-- ⬜ R25 Live-Aktualisierung, wenn der Worker eine Aufgabe ändert (Ersatz für SSE).
+- 🔧 R20 Ansichten als Reiter: Heute, Morgen, Woche, Nächste, Eingang, Zur Prüfung, Alle (wie `Tasks.tsx:23-32`). *(Ansichtsregeln getestet)*
+- 🔧 R21 Filter je Nutzer: Suche, Status, Priorität, Kategorie, Sortierung, „ohne Datum“, „Erledigte zeigen“. *(Suche, Status, Priorität, Sortierung, Erledigte getestet; Kategorie nicht)*
+- 🔧 R22 Seitenweise Tabelle (Row-Provider je `app.user`) mit Titel, Priorität (Badge), Hinweis-Badges (Prüfen, LLM läuft, Wiederholung), Fällig, Kategorie. *(Zeilen und Mandantentrennung getestet)*
+- 🔧 R23 Erledigen über Kontextmenü, Toolbar-Button und Alt+X; 4 s Rückgängig. *(Erledigen per Zeile und Auswahl, Rückgängig, Ablauf getestet)*
+- 🔧 R24 Priorität, Prüfung bestätigen, Neu verarbeiten, Löschen (mit Bestätigung) über Kontextmenü/Toolbar. *(alle Aktionen getestet; fremde Aufgabe → „nicht gefunden“)*
+- ✅ R25 Live-Aktualisierung, wenn der Worker eine Aufgabe ändert (Ersatz für SSE). *(Ereignis `task.updated` lädt die Tabelle neu; derzeit für alle Fenster)*
 
 ## Detailansicht
 

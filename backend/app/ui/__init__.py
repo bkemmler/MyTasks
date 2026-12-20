@@ -34,6 +34,7 @@ LOCALES = {"de": "de-DE", "en": "en-US"}  # same values the React UI stores
 
 ui: App | None = None
 _loop: asyncio.AbstractEventLoop | None = None
+_follow = None  # concurrent Future of tasks.follow_worker()
 _lang_applied: set[str] = set()
 
 
@@ -114,6 +115,7 @@ def _register() -> None:
         if not _usable(user):
             return
         ui.set("me.role", "admin" if user.is_admin else "user")
+        tasks.on_connect(user)
         if user.username.lower() not in _lang_applied:  # once per login name, set_lang resends the init
             _lang_applied.add(user.username.lower())
             ui.set_lang(normalize_locale(user.locale))
@@ -124,19 +126,31 @@ def _register() -> None:
             run(_save_locale(user.id, LOCALES[lang]))  # mails from the worker use it too
             ui.set_lang(lang)
 
+    tasks.register()
+
 
 def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
           port: int = settings.ui_port) -> App:
     """Build the UI and start listening; loop is the running FastAPI event loop."""
-    global ui, _loop
+    global ui, _loop, _follow
     _loop = loop
     _lang_applied.clear()
-    ui = App(TEMPLATE, state=copy.deepcopy(STATE), host=host, port=port, users=lambda n, p: run(_check(n, p)))
+    state = copy.deepcopy(STATE)
+    state["me"].update(copy.deepcopy(tasks.DEFAULTS))
+    ui = App(TEMPLATE, state=state, host=host, port=port, users=lambda n, p: run(_check(n, p)))
     _register()
     ui.start()
+    _follow = asyncio.run_coroutine_threadsafe(tasks.follow_worker(), loop)
     return ui
 
 
 def stop() -> None:
+    global ui
+    if _follow is not None:
+        _follow.cancel()
     if ui is not None:
         ui.close()
+        ui = None
+
+
+from app.ui import tasks  # noqa: E402  (tasks imports this module, so it comes last)
