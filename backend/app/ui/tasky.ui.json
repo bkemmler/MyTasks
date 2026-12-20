@@ -78,6 +78,8 @@
             { "type": "row", "gap": "s", "align": "center", "children": [
               { "type": "button", "text": "@task.complete", "variant": "primary", "on_click": "task.complete",
                 "shortcut": "Alt+X", "enabled": "{me.sel}" },
+              { "type": "button", "text": "@detail.open", "on_click": "detail.open", "shortcut": "Alt+D",
+                "enabled": "{me.sel}", "tooltip": "@detail.open_tip" },
               { "type": "button", "text": "P1", "on_click": "task.prio1", "shortcut": "Alt+1", "enabled": "{me.sel}", "tooltip": "@task.prio_tip" },
               { "type": "button", "text": "P2", "on_click": "task.prio2", "shortcut": "Alt+2", "enabled": "{me.sel}", "tooltip": "@task.prio_tip" },
               { "type": "button", "text": "P3", "on_click": "task.prio3", "shortcut": "Alt+3", "enabled": "{me.sel}", "tooltip": "@task.prio_tip" },
@@ -88,7 +90,9 @@
               { "type": "button", "text": "@task.undo", "on_click": "task.undo", "visible": "{me.undo}" }
             ] },
             { "type": "table", "id": "tasks", "grow": 1, "paged": true, "row_key": "uuid", "selected": "{me.sel}",
+              "on_activate": "detail.open",
               "context_menu": [
+                { "text": "@detail.open", "on_click": "detail.open" },
                 { "text": "@task.complete", "on_click": "task.complete" },
                 { "text": "@task.priority", "items": [
                   { "text": "P1", "on_click": "task.prio1" }, { "text": "P2", "on_click": "task.prio2" },
@@ -134,6 +138,55 @@
           { "type": "row", "gap": "s", "children": [
             { "type": "button", "text": "@task.delete", "variant": "danger", "on_click": "task.delete" },
             { "type": "button", "text": "@btn.cancel", "on_click": "task.delete_cancel", "default": true }
+          ] }
+        ]
+      },
+      {
+        "type": "dialog", "id": "detail_dlg", "title": "@detail.dialog_title", "open": "{me.d.open}",
+        "children": [
+          { "type": "input", "id": "d_title", "label": "@detail.title", "value": "{me.d.title}",
+            "required": true, "max_length": 200, "message": "@detail.title_invalid" },
+          { "type": "grid", "columns": 2, "gap": "s", "children": [
+            { "type": "row", "gap": "s", "align": "end", "children": [
+              { "type": "input", "id": "d_due", "grow": 1, "kind": "datetime", "label": "@detail.due", "value": "{me.d.due}" },
+              { "type": "button", "text": "+1", "on_click": "detail.shift1", "tooltip": "@detail.shift1" },
+              { "type": "button", "text": "+2", "on_click": "detail.shift2", "tooltip": "@detail.shift_n" },
+              { "type": "button", "text": "+3", "on_click": "detail.shift3", "tooltip": "@detail.shift_n" },
+              { "type": "button", "text": "✕", "on_click": "detail.clear_due", "tooltip": "@detail.clear_due", "visible": "{me.d.due}" }
+            ] },
+            { "type": "select", "id": "d_rec", "label": "@detail.recurrence", "value": "{me.d.rec}", "options": [
+              { "value": "none", "label": "@rec.none" }, { "value": "daily", "label": "@rec.daily" },
+              { "value": "weekly", "label": "@rec.weekly" }, { "value": "monthly", "label": "@rec.monthly" },
+              { "value": "yearly", "label": "@rec.yearly" }
+            ] },
+            { "type": "select", "id": "d_cat", "label": "@detail.category", "value": "{me.d.cat}", "options": "{me.d.cats}" },
+            { "type": "select", "id": "d_status", "label": "@detail.status", "value": "{me.d.status}", "options": [
+              { "value": "offen", "label": "@status.offen" },
+              { "value": "in_bearbeitung", "label": "@status.in_bearbeitung" },
+              { "value": "wartend", "label": "@status.wartend" },
+              { "value": "erledigt", "label": "@status.erledigt" },
+              { "value": "abgebrochen", "label": "@status.abgebrochen" }
+            ] },
+            { "type": "select", "id": "d_prio", "label": "@task.priority", "value": "{me.d.prio}", "options": [
+              { "value": 1, "label": "P1" }, { "value": 2, "label": "P2" },
+              { "value": 3, "label": "P3" }, { "value": 4, "label": "P4" }
+            ] },
+            { "type": "input", "id": "d_waiting", "label": "@detail.waiting", "value": "{me.d.waiting}", "placeholder": "—" }
+          ] },
+          { "type": "text", "text": "@detail.orig_due", "style": "muted", "visible": "{me.d.orig_due}" },
+          { "type": "input", "id": "d_desc", "kind": "multiline", "label": "@detail.description", "value": "{me.d.desc}" },
+          { "type": "input", "id": "d_notes", "kind": "multiline", "label": "@detail.notes", "value": "{me.d.notes}",
+            "placeholder": "@detail.notes_placeholder" },
+          { "type": "table", "id": "d_subtasks", "rows": "{me.d.subtasks}", "visible": "{me.d.has_sub}",
+            "columns": [
+              { "key": "done", "title": "✓", "width": 50, "align": "center", "badges": { "✓": "success" } },
+              { "key": "title", "title": "@detail.subtasks" }
+            ] },
+          { "type": "switch", "label": "@detail.raw", "value": "{me.d.raw_open}", "visible": "{me.d.source}" },
+          { "type": "text", "text": "{me.d.source}", "style": "mono", "visible": "{me.d.raw_open}" },
+          { "type": "row", "gap": "s", "children": [
+            { "type": "button", "text": "@btn.save", "variant": "primary", "validate": true, "default": true, "on_click": "detail.save" },
+            { "type": "button", "text": "@btn.cancel", "on_click": "detail.cancel" }
           ] }
         ]
       }

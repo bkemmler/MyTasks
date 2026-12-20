@@ -1,16 +1,17 @@
-"""Task list of the uikit UI: capture, views, filters, row provider, actions (R10-R25).
+"""Task list of the uikit UI: capture, views, filters, row provider, actions, details (R10-R31).
 
-Filters, view and selection live in me.* (per user, in memory). The row provider loads the
-caller's tasks through TaskRepository, so a user only ever sees their own rows.
+Filters, view, selection and the detail form live in me.* (per user, in memory). All data access
+goes through TaskRepository with the caller's id, so a user only ever sees their own tasks.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+import pydantic
 from sqlalchemy import select
 
 from app import ui as uimod
@@ -18,7 +19,8 @@ from app.core.database import async_session_factory
 from app.core.exceptions import NotFoundError, ValidationError
 from app.models.category import Category
 from app.repositories.task_repo import TaskRepository
-from app.routers.tasks import capture, queue_reparse
+from app.routers.tasks import apply_update, capture, queue_reparse
+from app.schemas.task import TaskUpdate
 from app.services.sse import sse_manager
 
 log = logging.getLogger(__name__)
@@ -31,7 +33,13 @@ DEFAULTS = {
     "view": 0, "sel": "", "undo": "", "del_open": False, "del_title": "", "del_uuid": "",
     "f": {"search": "", "status": "", "prio": "", "cat": "", "sort": "due", "undated": False, "done": False},
     "categories": [{"value": "", "label": "@filter.cat_all"}],
+    "d": {"open": False, "uuid": "", "title": "", "due": "", "orig_due": "", "rec": "none", "cat": "",
+          "status": "offen", "prio": 3, "waiting": "", "desc": "", "notes": "", "cats": [],
+          "subtasks": [], "has_sub": False, "source": "", "raw_open": False},  # detail form, filled by detail.open
+    "d0": {},  # detail form as loaded; save writes only the fields that differ
 }
+FORM_FIELDS = ("title", "due", "rec", "cat", "status", "prio", "waiting", "desc", "notes")
+WEEKDAYS = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
 
 
 # ---- rows ---------------------------------------------------------------------------------
@@ -183,6 +191,99 @@ def _do(user, data: dict, action: str, value=None) -> str | None:
     return title
 
 
+# ---- details (R30, R31) -------------------------------------------------------------------
+
+def _rec_option(rule: str | None) -> str:
+    """Recurrence rule -> select option, as ruleToOption in TaskRow.tsx."""
+    for option in ("daily", "weekly", "monthly", "yearly"):
+        if rule and rule.startswith(f"FREQ={option.upper()}"):
+            return option
+    return "none"
+
+
+def _rec_rule(option: str, due: datetime | None) -> str | None:
+    """Select option -> recurrence rule anchored on the due date, as optionToRule in TaskRow.tsx."""
+    base = due or datetime.now()
+    return {
+        "daily": "FREQ=DAILY",
+        "weekly": f"FREQ=WEEKLY;BYDAY={WEEKDAYS[base.weekday()]}",
+        "monthly": f"FREQ=MONTHLY;BYMONTHDAY={base.day}",
+        "yearly": f"FREQ=YEARLY;BYMONTH={base.month};BYMONTHDAY={base.day}",
+    }.get(option)
+
+
+def _form(t, cats: list[tuple[int, str]]) -> dict:
+    moved = t.original_due_at and t.original_due_at != t.due_at
+    return {
+        "open": True, "uuid": t.uuid, "title": t.title,
+        "due": t.due_at.strftime("%Y-%m-%dT%H:%M") if t.due_at else "",
+        "orig_due": t.original_due_at.strftime("%d.%m.%Y %H:%M") if moved else "",
+        "rec": _rec_option(t.recurrence_rule), "cat": t.category_id or "", "status": t.status,
+        "prio": t.priority, "waiting": t.waiting_for or "", "desc": t.description or "", "notes": t.notes or "",
+        "cats": [{"value": "", "label": "@detail.no_category"}] + [{"value": i, "label": n} for i, n in cats],
+        "subtasks": [{"id": s.id, "done": "✓" if s.is_done else "", "title": s.title} for s in t.subtasks],
+        "has_sub": bool(t.subtasks), "source": t.source_text or "", "raw_open": False,
+    }
+
+
+async def _load_form(user_id: int, uuid: str) -> dict:
+    async with async_session_factory() as db:
+        task = await TaskRepository(db, user_id).get_by_uuid(uuid)
+        return _form(task, await _category_names(db, user_id))
+
+
+def _changes(form: dict, before: dict) -> dict:
+    """Changed form fields as validated TaskUpdate fields; ValueError on bad input."""
+    changed = {k for k in FORM_FIELDS if form.get(k) != before.get(k)}
+    due = datetime.fromisoformat(form["due"]) if form.get("due") else None
+    updates: dict = {}
+    if "title" in changed:
+        updates["title"] = str(form["title"]).strip()
+    if "due" in changed:
+        updates["due_at"] = due
+        if due:  # midnight means "the whole day", as the capture pipeline stores it
+            updates["due_is_all_day"] = due.time() == time(0)
+    if "rec" in changed:
+        updates["recurrence_rule"] = _rec_rule(form["rec"], due)
+    if "cat" in changed:
+        updates["category_id"] = form["cat"] or None
+    for field, column in (("status", "status"), ("prio", "priority")):
+        if field in changed:
+            updates[column] = form[field]
+    for field, column in (("waiting", "waiting_for"), ("desc", "description"), ("notes", "notes")):
+        if field in changed:
+            updates[column] = str(form[field] or "").strip() or None
+    try:  # the renderer is not trusted: same checks as PATCH /tasks/{uuid}
+        return TaskUpdate.model_validate(updates).model_dump(exclude_unset=True)
+    except pydantic.ValidationError as e:
+        raise ValueError(str(e)) from e
+
+
+async def _save(user_id: int, uuid: str, updates: dict) -> None:
+    updates = dict(updates)  # the caller logs the original
+    async with async_session_factory() as db:
+        repo = TaskRepository(db, user_id)
+        task = await repo.get_by_uuid(uuid)
+        category = updates.get("category_id")
+        if category is not None and category not in dict(await _category_names(db, user_id)):
+            raise ValueError(f"category {category} is not the user's")
+        done = updates.get("status") == "erledigt" and task.status != "erledigt"
+        if done:  # complete() sets completed_at and creates the next recurrence instance
+            del updates["status"]
+        elif "status" in updates:
+            updates["completed_at"] = None
+        await apply_update(db, task, updates)
+        if done:
+            await db.refresh(task)  # the commit expired it; lazy loads fail under asyncio
+            await repo.complete(task)
+
+
+def _shift(form_due: str, days: int, tz: str) -> str:
+    """+N days keeps the time; without a date it starts from today 00:00 (as TaskRow.tsx)."""
+    base = datetime.fromisoformat(form_due) if form_due else datetime.combine(_now(tz).date(), time(0))
+    return (base + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M")
+
+
 def _clear_undo(name: str, uuid: str) -> None:
     if uimod.ui is not None and uimod.ui.get("me.undo", user=name) == uuid:
         uimod.ui.set("me.undo", "", user=name)
@@ -272,6 +373,60 @@ def register() -> None:
     @handler("task.delete_cancel")
     def delete_cancel(user, data):
         ui.update({"me.del_open": False, "me.del_uuid": ""})
+
+    @handler("detail.open")
+    def detail_open(user, data):
+        uuid = _target(data)
+        if not uuid:
+            return
+        try:
+            form = uimod.run(_load_form(user.id, uuid))
+        except NotFoundError:
+            ui.notify("@err.not_found", level="warning")
+            ui.refresh_rows("tasks")
+            return
+        ui.update({"me.d": form, "me.d0": {k: form[k] for k in FORM_FIELDS}, "me.sel": uuid})
+        ui.focus("d_title")
+
+    for days in (1, 2, 3):
+        @handler(f"detail.shift{days}")
+        def shift(user, data, days=days):
+            try:
+                ui.set("me.d.due", _shift(ui.get("me.d.due") or "", days, user.timezone))
+            except ValueError:
+                ui.notify("@detail.bad_value", level="warning")
+
+    @handler("detail.clear_due")
+    def clear_due(user, data):
+        ui.set("me.d.due", "")
+
+    @handler("detail.save")
+    def detail_save(user, data):
+        form = ui.get("me.d") or {}
+        if not form.get("uuid"):
+            return
+        try:
+            updates = _changes(form, ui.get("me.d0") or {})
+            if updates:
+                uimod.run(_save(user.id, form["uuid"], updates))
+        except NotFoundError:
+            ui.set("me.d.open", False)
+            ui.notify("@err.not_found", level="warning")
+            ui.refresh_rows("tasks")
+            return
+        except ValueError as e:
+            log.info("UI: %s detail save refused: %s", user.username, e)
+            ui.notify("@detail.bad_value", level="warning")
+            return
+        ui.set("me.d.open", False)
+        if updates:
+            log.info("UI: %s updated task %s (%s)", user.username, form["uuid"], ", ".join(sorted(updates)))
+            ui.notify("@detail.saved", level="success")
+            ui.refresh_rows("tasks")
+
+    @handler("detail.cancel")
+    def detail_cancel(user, data):
+        ui.set("me.d.open", False)
 
 
 async def _title(user_id: int, uuid: str) -> str:

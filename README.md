@@ -2,8 +2,9 @@
 
 Self-hosted task application (FastAPI + SQLite + React) that turns free-form text into structured tasks — primarily via local rule-based extraction, with an optional Ollama model as fallback.
 
-**Version:** 0.10.0 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
+**Version:** 0.11.0 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
 
+Changelog 0.11.0: uikit web UI phase 3 — task detail dialog (double-click, Enter, Alt+D or context menu): title, due date with +1/+2/+3 days and clear, original due date, recurrence, category, status, priority, waiting for, description, notes, subtasks, raw text. Save writes only the fields changed in the dialog; setting the status to done creates the next recurrence instance.
 Changelog 0.10.0: uikit web UI phase 2 — capture (field, Ctrl+Enter, Ctrl+K dialog) and task list (view tabs, filters, paged table, complete with undo, priority, review, reparse, delete, live update from the worker).
 Changelog 0.9.0: new web UI on uikit, phase 1 (login against the user table, admin role, language per user) on port 5001, in parallel to the React UI on 5000.
 
@@ -64,6 +65,7 @@ The React UI is being replaced by a [uikit](https://github.com/bkemmler/uikit) U
 - Every action checks that the user is still active; a deactivated user keeps the page open until logout, but can no longer do anything.
 - No TLS on the port itself: use it behind Pangolin/HTTPS or in a trusted network only.
 - **Tasks tab:** capture field (send with the button or Ctrl+Enter; Ctrl+K opens a capture dialog from anywhere), view tabs (Today … All), filters, and a paged task table. Row actions sit in the context menu (right-click) and the toolbar: complete (Alt+X, 4 s undo), priority (Alt+1…4), confirm review, reparse, delete (with confirmation). The table reloads when the LLM worker changes a task. View, filters and capture text live in memory per user and reset on server restart.
+- **Task details:** double-click a row, press Enter, Alt+D or use the context menu. Edit title, due date and time (+1/+2/+3 days, ✕ clears it), recurrence, category, status, priority, waiting for, description and notes; subtasks and the original raw text are shown read-only. Save (Enter) writes only the fields you changed, so a concurrent LLM update to other fields is kept; Cancel or Escape discards.
 - uikit is a vendored copy in `backend/vendor/uikit/`; the version is in `UIKIT_VERSION`. To update, copy `python/uikit`, `web`, `schema` and `themes` from uikit again.
 - Tests: `uv run --no-sync --directory backend pytest tests/test_ui_auth.py tests/test_ui_tasks.py`
 

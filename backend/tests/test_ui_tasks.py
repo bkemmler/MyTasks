@@ -1,4 +1,4 @@
-"""uikit UI phase 2: capture, views, filters, row provider, actions, live update (R10-R25).
+"""uikit UI phases 2 and 3: capture, views, filters, row provider, actions, live update, details (R10-R31).
 
 Same setup as test_ui_auth.py: the blocking WebSocket client runs in a thread.
 """
@@ -11,8 +11,9 @@ from types import SimpleNamespace
 from sqlalchemy import select
 
 from app.core.database import async_session_factory
+from app.models.category import Category
 from app.models.llm import LLMJob
-from app.models.task import Task
+from app.models.task import Subtask, Task
 from app.repositories.task_repo import TaskRepository
 from app.services.sse import sse_manager
 from app.ui import tasks as ui_tasks
@@ -208,3 +209,151 @@ async def test_worker_update_reloads_the_table(app_ui):
     a = await asyncio.to_thread(connect, app, clients, "anna", "anna-password-1")
     sse_manager.broadcast("task.updated", {"task_id": 1, "user_id": 1})
     await asyncio.to_thread(reloaded, a)
+
+
+# ---- details (phase 3) ---------------------------------------------------------------------
+
+async def _category(username, name):
+    user = await _user(username)
+    async with async_session_factory() as db:
+        cat = Category(user_id=user.id, name=name, color="#888888")
+        db.add(cat)
+        await db.commit()
+        return cat.id
+
+
+async def _set(uuid, **values):
+    """Change a task behind the UI's back, like the worker does."""
+    async with async_session_factory() as db:
+        task = (await db.execute(select(Task).where(Task.uuid == uuid))).scalar_one()
+        for key, value in values.items():
+            setattr(task, key, value)
+        await db.commit()
+
+
+async def _instances(title):
+    async with async_session_factory() as db:
+        return list((await db.execute(select(Task).where(Task.title == title))).scalars())
+
+
+def opened(c, uuid):
+    c.event("detail.open", {"row_key": uuid})
+    c.until(lambda m: m["type"] == "patch" and any(op["path"] == "me.d" for op in m["ops"]))
+
+
+def notified(c):
+    return c.until(lambda m: m["type"] == "notify")["text"]
+
+
+async def test_detail_shows_all_fields(app_ui):
+    app, clients = app_ui
+    await _create_user("anna", "anna-password-1", is_admin=False)
+    work = await _category("anna", "Arbeit")
+    uuid = await _task("anna", title="Bericht", source_text="Bericht bis Freitag", category_id=work,
+                       due_at=datetime(2026, 12, 18, 14, 30), original_due_at=datetime(2026, 12, 16, 9, 0),
+                       recurrence_rule="FREQ=WEEKLY;BYDAY=FR", waiting_for="Chef", notes="Entwurf da")
+    async with async_session_factory() as db:
+        db.add(Subtask(task_id=(await _get(uuid)).id, title="Zahlen holen", is_done=True))
+        await db.commit()
+
+    def scenario():
+        a = connect(app, clients, "anna", "anna-password-1")
+        opened(a, uuid)
+        d = app.get("me.d", user="anna")
+        assert (d["open"], d["title"], d["due"], d["orig_due"]) == (True, "Bericht", "2026-12-18T14:30", "16.12.2026 09:00")
+        assert (d["rec"], d["cat"], d["status"], d["prio"], d["waiting"], d["notes"]) == ("weekly", work, "offen", 3, "Chef", "Entwurf da")
+        assert d["cats"] == [{"value": "", "label": "@detail.no_category"}, {"value": work, "label": "Arbeit"}]
+        assert (d["subtasks"], d["has_sub"], d["source"]) == ([{"id": d["subtasks"][0]["id"], "done": "✓", "title": "Zahlen holen"}], True, "Bericht bis Freitag")
+        a.event("detail.shift2")
+        a.until(lambda m: m["type"] == "patch" and m["ops"] == [{"path": "me.d.due", "value": "2026-12-20T14:30"}])
+        a.event("detail.clear_due")
+        a.until(lambda m: m["type"] == "patch" and m["ops"] == [{"path": "me.d.due", "value": ""}])
+        a.event("detail.shift1")  # no date: tomorrow 00:00
+        due = a.until(lambda m: m["type"] == "patch" and m["ops"][0]["path"] == "me.d.due")["ops"][0]["value"]
+        assert due.endswith("T00:00") and due > datetime.now().strftime("%Y-%m-%d")
+        a.event("detail.cancel")
+        a.until(lambda m: m["type"] == "patch" and m["ops"] == [{"path": "me.d.open", "value": False}])
+    await asyncio.to_thread(scenario)
+    assert (await _get(uuid)).due_at == datetime(2026, 12, 18, 14, 30)  # cancel saved nothing
+
+
+async def test_detail_save_writes_only_changed_fields(app_ui):
+    app, clients = app_ui
+    await _create_user("anna", "anna-password-1", is_admin=False)
+    work = await _category("anna", "Arbeit")
+    uuid = await _task("anna", title="Bericht", description="alt", due_at=datetime(2026, 12, 18, 14, 30))
+
+    def scenario():
+        a = connect(app, clients, "anna", "anna-password-1")
+        opened(a, uuid)
+        for path, value in (("title", " Bericht v2 "), ("due", "2026-12-22T00:00"), ("rec", "weekly"),
+                            ("cat", work), ("prio", 1), ("notes", "neu"), ("waiting", "  ")):
+            change(a, f"me.d.{path}", value)
+        a.send({"type": "ping"})  # keep the order: changes are applied before the event
+        return a
+    a = await asyncio.to_thread(scenario)
+    await _set(uuid, description="vom Worker")  # changed while the dialog is open
+    await asyncio.to_thread(a.event, "detail.save")
+    assert await asyncio.to_thread(notified, a) == "@detail.saved"
+    t = await _get(uuid)
+    assert (t.title, t.source_text, t.description, t.notes, t.priority, t.category_id) == (
+        "Bericht v2", "Bericht v2", "vom Worker", "neu", 1, work)
+    assert (t.due_at, t.due_is_all_day, t.original_due_at) == (datetime(2026, 12, 22), True, datetime(2026, 12, 18, 14, 30))
+    assert t.recurrence_rule == "FREQ=WEEKLY;BYDAY=TU"  # anchored on the new due date
+    assert t.waiting_for is None
+    assert app.get("me.d.open", user="anna") is False
+
+
+async def test_detail_status_done_completes_recurring_task(app_ui):
+    app, clients = app_ui
+    await _create_user("anna", "anna-password-1", is_admin=False)
+    uuid = await _task("anna", title="Müll", due_at=datetime(2026, 12, 18, 7, 0), recurrence_rule="FREQ=WEEKLY;BYDAY=FR")
+
+    def scenario():
+        a = connect(app, clients, "anna", "anna-password-1")
+        opened(a, uuid)
+        change(a, "me.d.status", "erledigt")
+        a.event("detail.save")
+        assert notified(a) == "@detail.saved"
+    await asyncio.to_thread(scenario)
+    done = await _get(uuid)
+    assert (done.status, done.completed_at is not None) == ("erledigt", True)
+    assert sorted(t.status for t in await _instances("Müll")) == ["erledigt", "offen"]  # next instance
+
+
+async def test_detail_refuses_foreign_and_invalid_data(app_ui):
+    app, clients = app_ui
+    await _create_user("anna", "anna-password-1", is_admin=False)
+    await _create_user("ben", "ben-password-1", is_admin=False)
+    annas = await _task("anna", title="Geheim")
+    annas_cat = await _category("anna", "Privat")
+    bens = await _task("ben", title="Bens")
+
+    def scenario():
+        b = connect(app, clients, "ben", "ben-password-1")
+        b.event("detail.open", {"row_key": annas})
+        assert notified(b) == "@err.not_found"
+        assert app.get("me.d.open", user="ben") is False
+        opened(b, bens)
+        for path, value in (("cat", annas_cat), ("title", ""), ("prio", 9), ("status", "weg"), ("due", "morgen")):
+            change(b, f"me.d.{path}", value)
+            b.event("detail.save")
+            assert notified(b) == "@detail.bad_value", path
+            change(b, f"me.d.{path}", app.get(f"me.d0.{path}", user="ben"))
+        b.event("detail.cancel")
+    await asyncio.to_thread(scenario)
+    # me.d.uuid is not an input: uikit refuses a forged change to it before any handler runs
+    assert (await _get(annas)).title == "Geheim"
+    bens_task = await _get(bens)
+    assert (bens_task.title, bens_task.category_id, bens_task.priority) == ("Bens", None, 3)
+
+
+async def test_detail_refused_for_deactivated_user(app_ui):
+    app, clients = app_ui
+    await _create_user("anna", "anna-password-1", is_admin=False)
+    uuid = await _task("anna", title="Bericht")
+    a = await asyncio.to_thread(connect, app, clients, "anna", "anna-password-1")
+    await _deactivate("anna")
+    await asyncio.to_thread(a.event, "detail.open", {"row_key": uuid})
+    assert await asyncio.to_thread(notified, a) == "@err.inactive"
+    assert app.get("me.d.open", user="anna") is False

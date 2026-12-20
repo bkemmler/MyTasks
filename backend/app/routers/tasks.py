@@ -226,8 +226,13 @@ async def update_task(
     task = await repo.get_by_uuid(uuid)
     # exclude_unset (nicht exclude_none): explizit gesendete null-Werte
     # (z. B. due_at zum Löschen des Datums) müssen ankommen.
-    updates = body.model_dump(exclude_unset=True)
+    await apply_update(db, task, body.model_dump(exclude_unset=True))
+    await db.refresh(task, ["subtasks", "task_tags"])
+    return _task_to_out(task)
 
+
+async def apply_update(db: AsyncSession, task, updates: dict) -> None:
+    """Write validated TaskUpdate fields (None clears a field) and commit; shared with the uikit UI."""
     # Wenn der Nutzer den Titel korrigiert, auch source_text aktualisieren.
     # Sonst verwendet "Reparse" beim erneuten LLM-Durchlauf den alten Text.
     new_title = updates.get("title")
@@ -243,8 +248,6 @@ async def update_task(
     for key, value in updates.items():
         setattr(task, key, value)
     await db.commit()
-    await db.refresh(task, ["subtasks", "task_tags"])
-    return _task_to_out(task)
 
 
 @router.delete("/{uuid}", status_code=204)

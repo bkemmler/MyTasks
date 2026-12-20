@@ -44,8 +44,10 @@ Phase 2 (0.10.0): Serverseite in `tests/test_ui_tasks.py` getestet; 🔧 heißt 
 
 ## Detailansicht
 
-- ⬜ R30 Detail-Dialog (Doppelklick oder Toolbar „Details“): Titel, Fälligkeit (Datum+Uhrzeit, +1/+2/+3 Tage, Datum entfernen), ursprüngliche Fälligkeit, Wiederholung, Kategorie, Status, Priorität, „wartet auf“, Beschreibung, Notizen.
-- ⬜ R31 Unteraufgaben anzeigen; Rohtext ein-/ausklappbar.
+Phase 3 (0.11.0): Serverseite in `tests/test_ui_tasks.py` getestet; Browser-Klicktest offen.
+
+- 🔧 R30 Detail-Dialog (Doppelklick oder Toolbar „Details“): Titel, Fälligkeit (Datum+Uhrzeit, +1/+2/+3 Tage, Datum entfernen), ursprüngliche Fälligkeit, Wiederholung, Kategorie, Status, Priorität, „wartet auf“, Beschreibung, Notizen. *(Laden, Verschieben, Speichern nur geänderter Felder, Erledigt → Folgetermin, fremde Aufgabe/Kategorie, ungültige Werte, deaktivierter Nutzer getestet)*
+- 🔧 R31 Unteraufgaben anzeigen; Rohtext ein-/ausklappbar. *(Daten getestet; Ausklappen nur Browser prüfbar)*
 
 ## Kategorien
 
