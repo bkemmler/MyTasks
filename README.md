@@ -2,7 +2,9 @@
 
 Self-hosted task application (FastAPI + SQLite + React) that turns free-form text into structured tasks — primarily via local rule-based extraction, with an optional Ollama model as fallback.
 
-**Version:** 0.8.7 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
+**Version:** 0.9.0 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
+
+Changelog 0.9.0: new web UI on uikit, phase 1 (login against the user table, admin role, language per user) on port 5001, in parallel to the React UI on 5000.
 
 ## Requirements
 
@@ -48,6 +50,20 @@ All settings live in `/etc/tasks/tasks.env`:
 | Variable | Description |
 |----------|-------------|
 | `TASKS_BIND_PORT` | HTTP port (default: `5000`) |
+| `TASKS_UI_PORT` | Port of the new uikit web UI (default: `5001`, same interface as `TASKS_BIND_HOST`) |
+| `TASKS_UI_ENABLED` | `false` switches the new web UI off (default: `true`) |
+
+### New web UI (uikit, in progress)
+
+The React UI is being replaced by a [uikit](https://github.com/bkemmler/uikit) UI, phase by phase
+(see `REQUIREMENTS.md`). It runs in the backend process on port 5001, next to the React UI on 5000:
+
+- Sign in with your MyTasks user name and password (user names are case-insensitive here). Lockout after failed attempts works as in the API.
+- Language (DE/EN) is taken from and saved to the user profile.
+- Every action checks that the user is still active; a deactivated user keeps the page open until logout, but can no longer do anything.
+- No TLS on the port itself: use it behind Pangolin/HTTPS or in a trusted network only.
+- uikit is a vendored copy in `backend/vendor/uikit/`; the version is in `UIKIT_VERSION`. To update, copy `python/uikit`, `web`, `schema` and `themes` from uikit again.
+- Tests: `uv run --no-sync --directory backend pytest tests/test_ui_auth.py`
 
 LLM and email are configured **per user** in the app under **Settings**:
 

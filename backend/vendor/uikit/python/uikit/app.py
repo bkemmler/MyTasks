@@ -1,0 +1,893 @@
+"""uikit application library for Python. Standard library only.
+
+The application owns the state; renderers (web page or the native display program)
+connect over WebSocket and speak the protocol in docs/protocol.md.
+
+    from uikit import App
+    app = App("main.ui.json", state={"count": 0})
+
+    @app.on("count.up")
+    def up(data):
+        app.set("count", app.get("count") + 1)
+
+    app.run()
+"""
+import base64
+import copy
+import hashlib
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import ssl
+import struct
+import subprocess
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, quote, urlsplit
+
+from . import auth, check
+
+log = logging.getLogger("uikit")
+
+PROTOCOL = 1
+WEB_DIR = check.ROOT / "web"
+DEFAULT_THEME = check.ROOT / "themes" / "default.theme.json"
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+MAX_MESSAGE = 1 << 20  # renderer messages are small; anything bigger is refused
+MAX_ROWS = 1000
+WRITABLE_PROPS = ("value", "selected", "open")
+DOWNLOAD_TTL = 60  # seconds a download link stays valid; the browser fetches it at once
+RESERVED_PATHS = ("/", "/ws", "/login")
+NATIVE_NAME = "uikit-native.exe" if os.name == "nt" else "uikit-native"
+RESERVED_EVENTS = ("uikit.connect", "uikit.disconnect")  # only the library sends them
+LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def _is_me(path):
+    """me.* is the state of one user (login option or user_header), the rest is shared."""
+    return path == "me" or path.startswith("me.")
+
+
+def find_native():
+    """Path of the native display program or None: UIKIT_NATIVE, then the build folder of
+    this framework, then PATH."""
+    for candidate in (os.environ.get("UIKIT_NATIVE"),
+                      check.ROOT / "native" / "target" / "release" / NATIVE_NAME,
+                      shutil.which("uikit-native")):
+        if candidate and Path(candidate).is_file():
+            return str(candidate)
+    return None
+
+
+class ProtocolError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _split(path):
+    return path.split(".") if path else []
+
+
+def get_path(state, path, default=None):
+    cur = state
+    for seg in _split(path):
+        if isinstance(cur, dict) and seg in cur:
+            cur = cur[seg]
+        elif isinstance(cur, list) and seg.isdigit() and int(seg) < len(cur):
+            cur = cur[int(seg)]
+        else:
+            return default
+    return cur
+
+
+def set_path(state, path, value):
+    """Set value at a dot path; missing parent objects are created."""
+    segs = _split(path)
+    if not segs:
+        raise ValueError("empty path")
+    cur = state
+    for seg in segs[:-1]:
+        if isinstance(cur, list):
+            cur = cur[int(seg)]
+        else:
+            if not isinstance(cur.get(seg), (dict, list)):
+                cur[seg] = {}
+            cur = cur[seg]
+    if isinstance(cur, list):
+        cur[int(segs[-1])] = value
+    else:
+        cur[segs[-1]] = value
+
+
+def writable_paths(node):
+    """State paths the renderer may change: bindings in value, selected and open, except in
+    display-only elements (progress)."""
+    if isinstance(node, dict):
+        if node.get("type") == "progress":
+            return
+        for k, v in node.items():
+            if k in WRITABLE_PROPS and isinstance(v, str):
+                if v.startswith("{"):
+                    yield v[1:-1]
+            else:
+                yield from writable_paths(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from writable_paths(v)
+
+
+def remove_path(state, path):
+    segs = _split(path)
+    parent = get_path(state, ".".join(segs[:-1])) if len(segs) > 1 else state
+    if isinstance(parent, list) and segs[-1].isdigit() and int(segs[-1]) < len(parent):
+        del parent[int(segs[-1])]
+    elif isinstance(parent, dict):
+        parent.pop(segs[-1], None)
+
+
+# shortcut: own minimal WebSocket server side (text frames, ping, close, no extensions) so
+# that applications need no package; replace with the websockets package if more is needed.
+class _Connection:
+    def __init__(self, rfile, wfile):
+        self.rfile, self.wfile = rfile, wfile
+        self.lock = threading.Lock()
+        self.lang = self.renderer = None
+        self.ready = False  # hello accepted
+        self.sid = self.user = None  # login option: session id and user name
+
+    def _frame(self, opcode, payload):
+        n = len(payload)
+        if n < 126:
+            head = struct.pack("!BB", 0x80 | opcode, n)
+        elif n < 1 << 16:
+            head = struct.pack("!BBH", 0x80 | opcode, 126, n)
+        else:
+            head = struct.pack("!BBQ", 0x80 | opcode, 127, n)
+        with self.lock:
+            self.wfile.write(head + payload)
+            self.wfile.flush()
+
+    def send(self, msg):
+        self._frame(1, json.dumps(msg, ensure_ascii=False).encode("utf-8"))
+
+    def _read(self, n):
+        data = self.rfile.read(n)
+        if len(data) < n:
+            raise ConnectionError("connection closed")
+        return data
+
+    def receive(self):
+        """Return the next message as dict, or None when the peer closed."""
+        buf = b""
+        while True:
+            b1, b2 = self._read(2)
+            opcode, n = b1 & 0x0F, b2 & 0x7F
+            if not b2 & 0x80:
+                raise ConnectionError("unmasked frame from client")
+            if n == 126:
+                n = struct.unpack("!H", self._read(2))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._read(8))[0]
+            if n + len(buf) > MAX_MESSAGE:
+                raise ConnectionError("message too large")
+            mask = self._read(4)
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(self._read(n)))
+            if opcode == 8:
+                try:
+                    self._frame(8, payload[:2])
+                except OSError:
+                    pass
+                return None
+            if opcode == 9:
+                self._frame(10, payload)
+            elif opcode in (0, 1):
+                buf += payload
+                if b1 & 0x80:
+                    try:
+                        msg = json.loads(buf.decode("utf-8"))
+                    except ValueError:
+                        raise ProtocolError("bad_message", "not valid JSON") from None
+                    if not isinstance(msg, dict) or not isinstance(msg.get("type"), str):
+                        raise ProtocolError("bad_message", "message needs a string field 'type'")
+                    return msg
+            elif opcode == 2:
+                raise ProtocolError("bad_message", "binary frames are not supported")
+
+
+class App:
+    """One application window: template + state + event handlers.
+
+    template  path of the template file (*.ui.json)
+    state     initial state (dict); the application changes it with set()/remove()
+    theme     path of a theme file; default: themes/default.theme.json
+    mode      "light", "dark" or "system"
+    lang      fixed language code; default: what the renderer asks for, else default_lang
+    renderer  "web" (browser) or "native" (run() opens the native display program instead);
+              fixed per project. "native" refuses templates with web-only elements.
+    doc       use this template (dict) instead of reading the file; language files are
+              still found relative to the template path
+    host/port where to listen; port 0 = any free port
+    token     True = random access token (local use); False = none (behind a reverse proxy
+              that does TLS and login)
+    users     path of a user file (tools/uikit_user.py), or a function check(name, password)
+              -> True for the application's own user database: switches the login option
+              on. Web renderer only; the access token is off then. Handlers read the name of
+              the user who caused the event from app.user.
+    user_header  name of the header in which a reverse proxy passes the logged-in user (e.g.
+              "Remote-User"); no own login, no access token. Only safe if nothing but the
+              proxy reaches the port, so host must be local unless trust_proxy=True.
+    tls       (certificate file, key file): serve https/wss instead of http/ws
+    session_idle  seconds without activity after which a login ends (default 8 hours)
+
+    With users or user_header every user has an own state under "me" (me.filter, me.role):
+    state["me"] holds the defaults each user starts with. Without them "me" is a normal path.
+    """
+
+    def __init__(self, template, state=None, theme=None, mode="system", lang=None,
+                 host="127.0.0.1", port=0, token=True, renderer="web", doc=None,
+                 users=None, tls=None, session_idle=8 * 3600, user_header=None, trust_proxy=False):
+        if renderer not in ("web", "native"):
+            raise ValueError(f"renderer must be 'web' or 'native', not {renderer!r}")
+        if renderer == "native" and (users or tls or user_header):
+            raise ValueError("users, user_header and tls are for the web renderer only")
+        if users and user_header:
+            raise ValueError("users and user_header exclude each other")
+        if user_header and host not in LOCAL_HOSTS and not trust_proxy:
+            raise ValueError("user_header trusts whoever reaches the port: listen on 127.0.0.1 or ::1 "
+                             "behind the proxy, or pass trust_proxy=True if a firewall lets only the proxy in")
+        self.user_header = user_header
+        if user_header:
+            token = False  # the proxy decides who comes in
+        self.renderer = renderer
+        self.template_path = Path(template)
+        self.theme_path = Path(theme) if theme else DEFAULT_THEME
+        self.state = state if state is not None else {}
+        self.mode, self.lang = mode, lang
+        self.host, self.port = host, port
+        self.tls = tls
+        self.login = auth.Login(users, session_idle) if users else None
+        self._local = threading.local()
+        if self.login:
+            token = False  # a token in the address would be a way around the login
+            if not tls:
+                log.warning("login without TLS: passwords and session cookies cross the network unencrypted")
+        self.token = secrets.token_urlsafe(32) if token else None
+        if not token and not self.login and not user_header and host in LOCAL_HOSTS:
+            log.warning("running without access token on %s", host)
+        self._multi = bool(self.login or user_header)
+        self._mine, self._langs = {}, {}  # per user: {"me": state}, language
+        self._handlers, self._rows, self._routes, self._downloads = {}, {}, {}, {}
+        self._conns = set()
+        self._lock = threading.RLock()
+        self._server = None
+        self.load(doc)
+
+    # ---- template, theme, languages -------------------------------------------------
+
+    def load(self, doc=None):
+        """(Re)read template, theme and language files; raises ValueError if they are invalid.
+        doc: use this template (dict) instead of the file, e.g. an unsaved draft; language
+        files are still found relative to the template path."""
+        schema = check.load_schema("template.schema.json")
+        if doc is None:
+            doc = json.loads(self.template_path.read_text(encoding="utf-8"))
+        problems = check.check_template(doc, self.template_path.parent, schema, self.renderer, self.state)
+        errors = [p for p in problems if not p.startswith("state:")]
+        if errors:
+            raise ValueError(f"{self.template_path}: " + "; ".join(errors))
+        for p in problems:
+            log.warning("%s: %s", self.template_path.name, p)
+        theme_errors = check.check_file(self.theme_path)
+        if theme_errors:
+            raise ValueError(f"{self.theme_path}: " + "; ".join(theme_errors))
+        i18n = {lang: json.loads((self.template_path.parent / rel).read_text(encoding="utf-8"))
+                for lang, rel in doc.get("i18n", {}).items()}
+        writable = set(writable_paths(doc["root"]))
+        with self._lock:
+            self.template = doc
+            self.theme = json.loads(self.theme_path.read_text(encoding="utf-8"))
+            self.i18n = i18n
+            self._writable = writable
+        self._reinit()
+
+    def _lang_for(self, conn):
+        for lang in (self._langs.get(conn.user), self.lang, conn.lang, self.template.get("default_lang")):
+            if lang in self.i18n:
+                return lang
+        return self.template.get("default_lang") or "en"
+
+    def _init_message(self, conn):
+        lang = self._lang_for(conn)
+        # me and {uikit.user} differ per user, so they are added here and never part of self.state
+        state = self.state
+        if conn.user:
+            state = {**self.state, "me": self._store(conn.user)["me"], "uikit": {"user": conn.user}}
+        return {"type": "init", "protocol": PROTOCOL, "template": self.template, "theme": self.theme,
+                "mode": self.mode, "lang": lang, "i18n": self.i18n.get(lang, {}), "state": state}
+
+    def _reinit(self, conns=None):
+        with self._lock:
+            for conn in list(self._conns) if conns is None else conns:
+                self._send(conn, self._init_message(conn))
+
+    def set_lang(self, lang):
+        """Switch to this language: inside a handler for the user who caused it (all users
+        without login), otherwise for everybody."""
+        if lang not in self.i18n:
+            raise ValueError(f"language {lang!r} is not declared in the template")
+        user = getattr(self._local, "user", None)
+        if user is None:
+            self.lang = lang
+        else:
+            self._langs[user] = lang
+        self._reinit(self._user_conns())
+
+    def set_mode(self, mode):
+        if mode not in ("light", "dark", "system"):
+            raise ValueError("mode must be light, dark or system")
+        self.mode = mode
+        self._reinit()
+
+    # ---- state ----------------------------------------------------------------------
+
+    def _who(self, user):
+        """User whose me.* state is meant: user=, else the one who caused the handler."""
+        if user is not None and not self._multi:
+            raise ValueError("user= needs the login option or user_header")
+        user = user if user is not None else getattr(self._local, "user", None)
+        if self._multi and user is None:
+            raise ValueError("me.* outside a handler needs user=")
+        return user
+
+    def _store(self, user):
+        """State dict that holds me.* for this user; without users it is the shared state."""
+        if user is None:
+            return self.state
+        # shortcut: the state of a user stays in memory until the restart; drop it in a
+        # uikit.disconnect handler if there are many short-lived users
+        return self._mine.setdefault(user, {"me": copy.deepcopy(self.state.get("me", {}))})
+
+    def _user_conns(self, user=None):
+        """Connections of this user (default: the one who caused the handler); all without."""
+        user = user if user is not None else getattr(self._local, "user", None)
+        return [c for c in self._conns if c.user == user] if user is not None else list(self._conns)
+
+    def get(self, path, default=None, user=None):
+        """A state value. me.* is the value of the user who caused the handler, or of user=."""
+        with self._lock:
+            return get_path(self._store(self._who(user)) if _is_me(path) else self.state, path, default)
+
+    def set(self, path, value, user=None):
+        """Set a state value and send the change to all renderers (me.*: to that user's)."""
+        self.update({path: value}, user)
+
+    def update(self, values, user=None):
+        """Set several state values in one patch: {path: value, ...}. me.* as in set()."""
+        with self._lock:
+            who = self._who(user) if any(_is_me(p) for p in values) else None
+            shared, mine = [], []
+            for path, value in values.items():
+                set_path(self._store(who) if _is_me(path) else self.state, path, value)
+                (mine if _is_me(path) else shared).append({"path": path, "value": value})
+            if shared:
+                self._broadcast({"type": "patch", "ops": shared})
+            if mine:
+                self._broadcast({"type": "patch", "ops": mine}, conns=self._user_conns(who))
+
+    def remove(self, path, user=None):
+        with self._lock:
+            mine = _is_me(path)
+            who = self._who(user) if mine else None
+            remove_path(self._store(who) if mine else self.state, path)
+            self._broadcast({"type": "patch", "ops": [{"path": path, "remove": True}]},
+                            conns=self._user_conns(who) if mine else None)
+
+    def notify(self, text, level="info", timeout=None):
+        """Show a short message (toast): inside a handler to the user who caused it (all
+        windows without login), otherwise in all renderers."""
+        msg = {"type": "notify", "level": level, "text": text}
+        if timeout is not None:
+            msg["timeout"] = timeout
+        self._broadcast(msg, conns=self._user_conns())
+
+    def refresh_rows(self, table_id):
+        """Tell renderers that the rows of a paged table changed; they request them again.
+        Inside a handler only those of the user who caused it (all without login)."""
+        self._broadcast({"type": "rows", "id": table_id, "reset": True, "offset": 0, "total": 0, "rows": []},
+                        conns=self._user_conns())
+
+    def _targets(self):
+        """Inside a handler: the connection that caused it; otherwise all connections."""
+        conn = getattr(self._local, "conn", None)
+        return [conn] if conn in self._conns else list(self._conns)
+
+    def focus(self, element_id):
+        """Put the keyboard focus on the element with this id (native: input fields only).
+        Inside a handler only in the window that caused the event, otherwise in all."""
+        with self._lock:
+            for conn in self._targets():
+                self._send(conn, {"type": "focus", "id": element_id})
+
+    def download(self, data, name, mime=None):
+        """Let the browser save data (bytes, or str as UTF-8) as file name. Inside a handler
+        only the browser that caused the event, otherwise all. Web renderer only: for the
+        native program a warning is logged and nothing happens. The link works once, for
+        DOWNLOAD_TTL seconds, and with the login option only in the same login."""
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        mime = mime or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        now = time.monotonic()
+        with self._lock:
+            self._downloads = {k: v for k, v in self._downloads.items() if v[3] > now}
+            for conn in self._targets():
+                if conn.renderer != "web":
+                    log.warning("download %r: the %s renderer cannot save files", name, conn.renderer)
+                    continue
+                key = secrets.token_urlsafe(32)
+                self._downloads[key] = (name, mime, data, now + DOWNLOAD_TTL, conn.sid or conn.user)
+                self._send(conn, {"type": "download", "url": f"/download/{key}", "name": name})
+
+    def choose_file(self, event, mode="open", filters=None, name=None):
+        """Let the user pick a file or folder in the native file dialog. The answer comes as
+        event `event` with {"path": "..."}, or {"path": None} if the user cancelled.
+        mode: "open", "save" or "folder". filters: {"Tax case": "*.estcase"}; name: suggested
+        file name for "save". Inside a handler only the window that caused the event,
+        otherwise all. Native renderer only: for the web renderer a warning is logged."""
+        if mode not in ("open", "save", "folder"):
+            raise ValueError(f"mode must be open, save or folder, not {mode!r}")
+        if not isinstance(event, str) or not event:
+            raise ValueError("event must be a non-empty event name")
+        msg = {"type": "choose_file", "event": event, "mode": mode, "filters": filters or {}, "name": name}
+        with self._lock:
+            for conn in self._targets():
+                if conn.renderer != "native":
+                    log.warning("choose_file %r: the %s renderer has no file dialog", event, conn.renderer)
+                    continue
+                self._send(conn, msg)
+
+    # ---- handlers -------------------------------------------------------------------
+
+    def on(self, name):
+        """Decorator: handler(data) for an event name from the template. "*" catches the rest;
+        that handler is called as handler(name, data). Reserved, never reaching "*":
+        "uikit.connect" when a window is connected and has its first picture, "uikit.disconnect"
+        when it closes its connection, both with {"renderer": "web"|"native", "user": name or
+        None}; app.user is set, so app.set("me.role", ...) there reaches that user only.
+        Events from buttons and on_submit carry
+        the content of secret inputs of the same window or dialog in data["secrets"][id];
+        never log or store them."""
+        def register(func):
+            self._handlers[name] = func
+            return func
+        return register
+
+    def rows(self, table_id):
+        """Decorator: provider(offset, count, sort) -> (total, rows) for a paged table.
+        sort is None or {"key": ..., "dir": "asc"|"desc"}."""
+        def register(func):
+            self._rows[table_id] = func
+            return func
+        return register
+
+    def route(self, path, methods=("GET",), public=False):
+        """Decorator: handler(request) for an own HTTP path beside the window, e.g. a health
+        check or a JSON API. Exact path, no placeholders; the paths of the framework (/, /ws,
+        /login, /download/..., files of the web renderer) cannot be taken.
+        request: method, path, query (dict of lists), headers, body (bytes), user.
+        The handler returns (status, body) or (status, body, headers dict); body is bytes,
+        str (text/plain), dict or list (JSON) or None.
+        public=False: needs the login (login option) or, else, the access token as header
+        'Authorization: Bearer <token>'. public=True: no check, the handler does its own."""
+        rel = path.lstrip("/")
+        if (not path.startswith("/") or path in RESERVED_PATHS or path.startswith("/download/")
+                or "?" in path or "#" in path or (WEB_DIR / rel).exists()):
+            raise ValueError(f"route {path!r} is reserved by the framework or not a plain path")
+
+        def register(func):
+            self._routes[path] = (func, tuple(m.upper() for m in methods), public)
+            return func
+        return register
+
+    # ---- connections ----------------------------------------------------------------
+
+    @property
+    def user(self):
+        """Inside a handler or rows provider: name of the logged-in user who caused the call.
+        None without the login option or outside a handler."""
+        return getattr(self._local, "user", None)
+
+    def _alive(self, conn, touch=False):
+        return not self.login or self.login.user(conn.sid, touch) is not None
+
+    def _kick(self, conn):
+        """The login behind this connection ended: tell the renderer and stop serving it."""
+        self._conns.discard(conn)
+        try:
+            conn.send({"type": "error", "code": "logged_out", "message": "login ended"})
+        except (OSError, ValueError):  # ValueError: the connection was closed meanwhile
+            pass
+
+    def _send(self, conn, msg):
+        # shortcut: an ended login is noticed at the next message in either direction, so an
+        # idle window keeps its last picture; add a timer if that picture must disappear.
+        if not self._alive(conn):
+            return self._kick(conn)
+        try:
+            conn.send(msg)
+        except (OSError, ValueError) as e:  # ValueError: the connection was closed meanwhile
+            log.debug("send failed, dropping connection: %s", e)
+            self._conns.discard(conn)
+
+    def _broadcast(self, msg, skip=None, conns=None):
+        with self._lock:
+            for conn in list(self._conns) if conns is None else conns:
+                if conn is not skip:
+                    self._send(conn, msg)
+
+    def _hello(self, conn, msg):
+        if msg["type"] != "hello":
+            raise ProtocolError("bad_message", "first message must be hello")
+        if msg.get("protocol") != PROTOCOL:
+            raise ProtocolError("protocol_mismatch",
+                                f"renderer speaks {msg.get('protocol')}, application speaks {PROTOCOL}")
+        if self.token is not None and not hmac.compare_digest(str(msg.get("token", "")), self.token):
+            raise ProtocolError("bad_token", "access token missing or wrong")
+        conn.lang = msg.get("lang") if isinstance(msg.get("lang"), str) else None
+        conn.renderer = msg.get("renderer")
+        with self._lock:  # init and registration together, so that no patch is lost in between
+            conn.send(self._init_message(conn))
+            conn.ready = True
+            self._conns.add(conn)
+        log.info("renderer connected (%s)", msg.get("renderer", "?"))
+
+    def _dispatch(self, conn, msg):
+        kind = msg["type"]
+        if kind == "change":
+            path = msg.get("path")
+            if path not in self._writable or "value" not in msg:
+                raise ProtocolError("bad_message", f"change to {path!r} is not allowed by the template")
+            mine = _is_me(path)
+            with self._lock:
+                set_path(self._store(conn.user) if mine else self.state, path, msg["value"])
+                self._broadcast({"type": "patch", "ops": [{"path": path, "value": msg["value"]}]}, skip=conn,
+                                conns=self._user_conns(conn.user) if mine else None)
+        elif kind == "event":
+            name = msg.get("name")
+            data = msg.get("data") if isinstance(msg.get("data"), dict) else {}
+            if name == "uikit.logout":  # reserved: ends the own login, in all its windows
+                if self.login:
+                    self.login.logout(conn.sid)
+                    with self._lock:
+                        for c in [c for c in self._conns if c.sid == conn.sid]:
+                            self._kick(c)
+                return
+            if name in RESERVED_EVENTS:
+                raise ProtocolError("bad_message", f"event {name!r} is reserved")
+            handler = self._handlers.get(name)
+            try:
+                if handler:
+                    handler(data)
+                elif "*" in self._handlers:
+                    self._handlers["*"](name, data)
+                else:
+                    log.warning("no handler for event %r", name)
+            except Exception:
+                log.exception("handler for event %r failed", name)
+                self._send(conn, {"type": "notify", "level": "error",
+                                  "text": f"Internal error while handling '{name}'. See the application log."})
+        elif kind == "rows_request":
+            table_id, provider = msg.get("id"), self._rows.get(msg.get("id"))
+            offset, count = msg.get("offset", 0), msg.get("count", 100)
+            if provider is None or not isinstance(offset, int) or not isinstance(count, int) or offset < 0:
+                raise ProtocolError("bad_message", f"rows_request for {table_id!r} cannot be answered")
+            sort = msg.get("sort") if isinstance(msg.get("sort"), dict) else None
+            try:
+                total, rows = provider(offset, max(0, min(count, MAX_ROWS)), sort)
+            except Exception:
+                log.exception("rows provider for %r failed", table_id)
+                total, rows = 0, []
+                self._send(conn, {"type": "notify", "level": "error",
+                                  "text": f"Internal error while loading '{table_id}'. See the application log."})
+            self._send(conn, {"type": "rows", "id": table_id, "offset": offset, "total": total, "rows": list(rows)})
+        elif kind == "error":
+            log.error("renderer reports %s: %s", msg.get("code"), msg.get("message"))
+        else:
+            self._send(conn, {"type": "error", "code": "unknown_type", "message": f"unknown message type {kind!r}"})
+
+    def _serve_connection(self, conn):
+        self._local.user, self._local.conn = conn.user, conn  # one thread per connection
+        try:
+            while True:
+                try:
+                    msg = conn.receive()
+                    if msg is None:
+                        return
+                    if not self._alive(conn, touch=True):
+                        return self._kick(conn)
+                    if conn.ready:
+                        self._dispatch(conn, msg)
+                    else:
+                        self._hello(conn, msg)
+                        self._reserved("uikit.connect", {"renderer": conn.renderer, "user": conn.user})
+                except ProtocolError as e:
+                    log.warning("protocol error %s: %s", e.code, e)
+                    conn.send({"type": "error", "code": e.code, "message": str(e)})
+                    if not conn.ready or e.code in ("protocol_mismatch", "bad_token"):
+                        return
+        except (ConnectionError, OSError) as e:
+            log.debug("connection ended: %s", e)
+        finally:
+            self._conns.discard(conn)
+            if conn.ready:
+                log.info("renderer disconnected")
+                self._reserved("uikit.disconnect", {"renderer": conn.renderer, "user": conn.user})
+
+    def _reserved(self, name, data):
+        """Call the handler of a reserved event; they never reach "*"."""
+        handler = self._handlers.get(name)
+        try:
+            if handler:
+                handler(data)
+        except Exception:
+            log.exception("handler for event %r failed", name)
+
+    # ---- server ---------------------------------------------------------------------
+
+    def start(self):
+        """Start listening in a background thread; returns the URL (without token)."""
+        app = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt, *args):
+                log.debug("http %s", fmt % args)
+
+            def same_origin(self):
+                # a page from another site must not be able to talk to this application
+                origin = self.headers.get("Origin")
+                if origin and urlsplit(origin).netloc != self.headers.get("Host"):
+                    log.warning("request refused: origin %s does not match host %s", origin, self.headers.get("Host"))
+                    return False
+                return True
+
+            def reply(self, status, body=b"", headers=()):
+                self.send_response(status)
+                for name, value in headers:
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                # not "no-referrer": with it browsers send "Origin: null" on the login POST and same_origin refuses it
+                self.send_header("Referrer-Policy", "same-origin")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def login_page(self, status=200, problem=None):
+                lang = app.lang or ("de" if self.headers.get("Accept-Language", "").lower().startswith("de") else "en")
+                title = str(app.template["root"].get("title", "uikit"))
+                if title.startswith("@"):
+                    title = app.i18n.get(lang, {}).get(title[1:], title[1:])
+                self.reply(status, auth.login_page(title, app.theme, app.mode, lang, problem), [
+                    ("Content-Type", "text/html; charset=utf-8"),
+                    ("Content-Security-Policy",
+                     "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")])
+
+            def header_user(self):
+                """user_header option: the user name the reverse proxy sent, else None."""
+                name = (self.headers.get(app.user_header) or "").strip() if app.user_header else ""
+                return name[:256] or None
+
+            def session(self):
+                found = re.search(rf"(?:^|;\s*){cookie_name}=([\w-]+)", self.headers.get("Cookie", ""))
+                return found.group(1) if found else None
+
+            def own_route(self, method, path):
+                """Serve an app.route() path; False if there is none."""
+                if path not in app._routes:
+                    return False
+                func, methods, public = app._routes[path]
+                length = self.headers.get("Content-Length", "0")
+                user = self.header_user()
+                if not public and (app.login or app.user_header):
+                    user = user or (app.login and app.login.user(self.session()))
+                    allowed = user is not None
+                else:
+                    allowed = public or app.token is None or hmac.compare_digest(
+                        self.headers.get("Authorization", ""), f"Bearer {app.token}")
+                problem = (405 if method not in methods else 401 if not allowed
+                           else 403 if method != "GET" and not self.same_origin()
+                           else 413 if not length.isdigit() or int(length) > MAX_MESSAGE else None)
+                if problem:
+                    self.close_connection = True  # the body stays unread
+                    self.send_error(problem)
+                    return True
+                app._local.user = user
+                request = SimpleNamespace(method=method, path=path, query=parse_qs(urlsplit(self.path).query),
+                                          headers=self.headers, body=self.rfile.read(int(length)), user=user)
+                try:
+                    status, body, *rest = func(request)
+                    headers = dict(rest[0]) if rest else {}
+                    if isinstance(body, (dict, list)):
+                        body, ctype = json.dumps(body, ensure_ascii=False).encode("utf-8"), "application/json"
+                    elif isinstance(body, str):
+                        body, ctype = body.encode("utf-8"), "text/plain; charset=utf-8"
+                    else:
+                        body, ctype = body or b"", "application/octet-stream"
+                    if not any(k.lower() == "content-type" for k in headers):
+                        headers["Content-Type"] = ctype
+                except Exception:
+                    log.exception("route %s %s failed", method, path)
+                    self.send_error(500)
+                    return True
+                self.reply(int(status), body, headers.items())
+                return True
+
+            def other(self, method):
+                if not self.own_route(method, urlsplit(self.path).path):
+                    self.close_connection = True
+                    self.send_error(404)
+
+            def do_PUT(self):
+                self.other("PUT")
+
+            def do_PATCH(self):
+                self.other("PATCH")
+
+            def do_DELETE(self):
+                self.other("DELETE")
+
+            def download(self, key, sid):
+                with app._lock:
+                    item = app._downloads.pop(key, None)
+                if not item or item[3] < time.monotonic() or item[4] != sid:
+                    return self.send_error(404)
+                name, mime, data = item[:3]
+                plain = re.sub(r"[^A-Za-z0-9._ -]", "_", name)
+                self.reply(200, data, [("Content-Type", mime), ("Content-Disposition",
+                           f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}")])
+
+            def do_POST(self):
+                path = urlsplit(self.path).path
+                if not app.login or path != "/login":
+                    return self.other("POST")
+                length = self.headers.get("Content-Length", "")
+                if not self.same_origin() or not length.isdigit() or int(length) > 4096:
+                    self.close_connection = True  # the body stays unread
+                    return self.send_error(403)
+                form = parse_qs(self.rfile.read(int(length)).decode("utf-8", "replace"))
+                sid, problem = app.login.login(form.get("name", [""])[0], form.get("password", [""])[0],
+                                               self.client_address[0])
+                if not sid:
+                    return self.login_page(429 if problem == "locked" else 401, problem)
+                cookie = f"{cookie_name}={sid}; Path=/; HttpOnly; SameSite=Strict" + ("; Secure" if app.tls else "")
+                self.reply(303, headers=[("Location", "/"), ("Set-Cookie", cookie)])
+
+            def do_GET(self):
+                path = urlsplit(self.path).path
+                sid = None
+                if self.own_route("GET", path):  # does its own checks, also for the login
+                    return
+                if app.login:
+                    if path == "/login":
+                        return self.login_page()
+                    sid = self.session()
+                    if not app.login.user(sid):
+                        return self.send_error(401) if path == "/ws" else self.reply(303, headers=[("Location", "/login")])
+                user = self.header_user()
+                if app.user_header and not user:  # the proxy did not log in: nothing to redirect to
+                    return self.send_error(401)
+                if path == "/ws":
+                    return self.websocket(sid, user)
+                if path.startswith("/download/"):
+                    return self.download(path[len("/download/"):], sid or user)
+                rel = "index.html" if path == "/" else path.lstrip("/")
+                file = (WEB_DIR / rel).resolve()
+                if WEB_DIR.resolve() not in file.parents or not file.is_file():
+                    return self.send_error(404)
+                body = file.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", mimetypes.guess_type(file.name)[0] or "application/octet-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(body)
+
+            def websocket(self, sid, user=None):
+                key = self.headers.get("Sec-WebSocket-Key")
+                if not self.same_origin():
+                    return self.send_error(403)
+                if not key or self.headers.get("Upgrade", "").lower() != "websocket":
+                    return self.send_error(400)
+                accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+                self.send_response(101)
+                self.send_header("Upgrade", "websocket")
+                self.send_header("Connection", "Upgrade")
+                self.send_header("Sec-WebSocket-Accept", accept)
+                self.end_headers()
+                self.close_connection = True
+                conn = _Connection(self.rfile, self.wfile)
+                conn.user = user
+                if sid:
+                    conn.sid, conn.user = sid, app.login.user(sid)
+                app._serve_connection(conn)
+
+        mimetypes.add_type("text/javascript", ".js")
+        self._server = ThreadingHTTPServer((self.host, self.port), Handler)
+        self._server.daemon_threads = True
+        self.port = self._server.server_address[1]
+        # cookies ignore the port: the name keeps two applications on one host apart
+        cookie_name = f"uikit_session_{self.port}"
+        if self.tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*self.tls)
+            # handshake in the connection's thread, so a slow client cannot block the others
+            self._server.socket = context.wrap_socket(self._server.socket, server_side=True,
+                                                      do_handshake_on_connect=False)
+        threading.Thread(target=self._server.serve_forever, daemon=True, name="uikit-server").start()
+        log.info("listening on %s", self.url)
+        return self.url
+
+    @property
+    def url(self):
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{'https' if self.tls else 'http'}://{host}:{self.port}/"
+
+    def open_native(self, on_exit=None):
+        """Open this application in the native display program (start() must have run).
+        on_exit is called when that window ends. Raises RuntimeError if the program is missing."""
+        exe = find_native()
+        if not exe:
+            raise RuntimeError("native display program not found. Build it with "
+                               "'cargo build --release --manifest-path native/Cargo.toml' "
+                               "or set UIKIT_NATIVE to its path.")
+        # address and token go through the environment, not the command line (visible in ps)
+        proc = subprocess.Popen([exe], env={**os.environ, "UIKIT_URL": self.url, "UIKIT_TOKEN": self.token or ""})
+
+        def wait():
+            code = proc.wait()
+            (log.info if code == 0 else log.error)("native window ended with exit code %s", code)
+            if on_exit:
+                on_exit()
+        threading.Thread(target=wait, daemon=True, name="uikit-native").start()
+        return proc
+
+    def run(self, open_browser=True):
+        """Start, open the browser or the native window (local use) and block until close(),
+        Ctrl+C or, with the native renderer, until its window is closed."""
+        self._stop = threading.Event()
+        self.start()
+        full = self.url + (f"#token={self.token}" if self.token else "")
+        if self.renderer == "native":
+            self.open_native(on_exit=self._stop.set)
+        elif not (open_browser and (self.token or self.login) and webbrowser.open(full)):
+            print(f"Open in the browser: {full}", flush=True)  # not via logging: contains the token
+        try:
+            self._stop.wait()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.close()
+
+    def close(self):
+        """End the session: tell the renderers and stop listening."""
+        self._broadcast({"type": "close"})
+        if self._server:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+            log.info("stopped")
+        if getattr(self, "_stop", None):
+            self._stop.set()

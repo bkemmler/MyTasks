@@ -1,0 +1,41 @@
+{
+  "$schema": "../../vendor/uikit/schema/template.schema.json",
+  "uikit": 1,
+  "i18n": { "de": "i18n/de.json", "en": "i18n/en.json" },
+  "default_lang": "de",
+  "root": {
+    "type": "window",
+    "title": "@app.title",
+    "padding": "m",
+    "children": [
+      {
+        "type": "menu",
+        "items": [
+          {
+            "text": "{uikit.user}",
+            "items": [
+              { "text": "@menu.lang", "items": [
+                { "text": "Deutsch", "on_click": "lang.de" },
+                { "text": "English", "on_click": "lang.en" }
+              ] },
+              { "separator": true },
+              { "text": "@nav.logout", "on_click": "uikit.logout" }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "tabs",
+        "id": "main_tabs",
+        "grow": 1,
+        "children": [
+          { "type": "tab", "title": "@nav.tasks", "children": [] },
+          { "type": "tab", "title": "@nav.categories", "children": [] },
+          { "type": "tab", "title": "@nav.reports", "children": [] },
+          { "type": "tab", "title": "@nav.settings", "children": [] },
+          { "type": "tab", "title": "@nav.admin", "visible": { "path": "me.role", "eq": "admin" }, "children": [] }
+        ]
+      }
+    ]
+  }
+}

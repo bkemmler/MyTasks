@@ -1,0 +1,909 @@
+// uikit web renderer: builds the window from the template and keeps it in sync with the
+// application over the WebSocket protocol (docs/protocol.md).
+// State-derived content is only ever written as text nodes or properties, never as HTML.
+/* global Tabulator, Chart */
+import * as core from './core.js';
+
+const PROTOCOL = 1;
+const FORMAT = 1; // highest template format version this renderer knows
+const FATAL = ['protocol_mismatch', 'bad_token', 'template_invalid', 'web_only'];
+const MSG = navigator.language.startsWith('de')
+  ? { lost: 'Verbindung verloren, neuer Versuch …', ended: 'Sitzung beendet. Dieses Fenster kann geschlossen werden.', error: 'Fehler', invalid: 'Ungültiger Wert', embed: 'Eingebettete Seite' }
+  : { lost: 'Connection lost, retrying …', ended: 'Session ended. You can close this window.', error: 'Error', invalid: 'Invalid value', embed: 'Embedded page' };
+
+const app = document.getElementById('app');
+const overlay = document.getElementById('overlay');
+const toasts = document.getElementById('toasts');
+const darkQuery = matchMedia('(prefers-color-scheme: dark)');
+
+// The token arrives in the URL fragment (never sent to the server in a request line);
+// keep it for reloads of this tab and take it out of the address bar.
+const fromHash = /(?:^#|&)token=([^&]+)/.exec(location.hash);
+if (fromHash) {
+  sessionStorage.setItem('uikit_token', fromHash[1]);
+  history.replaceState(null, '', location.pathname + location.search);
+}
+const token = sessionStorage.getItem('uikit_token') ?? undefined;
+
+let ws;
+let ended = false;
+let ctx = null; // everything belonging to the currently built window
+
+const send = (msg) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify(msg));
+
+function connect() {
+  ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  ws.onopen = () => send({ type: 'hello', protocol: PROTOCOL, renderer: 'web', token, lang: navigator.language.slice(0, 2) });
+  ws.onmessage = (e) => {
+    let msg;
+    try {
+      msg = JSON.parse(e.data);
+    } catch {
+      return send({ type: 'error', code: 'bad_message', message: 'not JSON' });
+    }
+    try {
+      handle(msg);
+    } catch (err) {
+      console.error('uikit: failed to handle', msg.type, err);
+    }
+  };
+  ws.onclose = () => {
+    if (ended) return;
+    show(MSG.lost);
+    setTimeout(async () => {
+      // login option: without a valid login the server answers the page with a redirect
+      const page = await fetch('/', { redirect: 'manual', cache: 'no-store' }).catch(() => null);
+      if (page?.type === 'opaqueredirect') return toLogin();
+      return connect();
+    }, 2000);
+  };
+}
+
+function show(text) {
+  overlay.textContent = text;
+  overlay.hidden = false;
+}
+
+function toLogin() {
+  ended = true;
+  location.replace('/login');
+}
+
+function stop(text) {
+  ended = true;
+  show(text);
+  ws.close();
+}
+
+function handle(msg) {
+  switch (msg.type) {
+    case 'init':
+      return build(msg);
+    case 'patch':
+      return ctx && refresh(core.applyPatch(ctx.state, msg.ops));
+    case 'rows':
+      return ctx?.tables[msg.id]?.(msg);
+    case 'notify':
+      return notify(msg);
+    case 'focus': {
+      const node = document.querySelector(`[data-uk="${CSS.escape(String(msg.id))}"]`);
+      return (node && (controls.get(node) ?? node))?.focus?.();
+    }
+    case 'download': {
+      // only links to this server: the message must not be able to send the browser elsewhere
+      const url = new URL(String(msg.url), location.href);
+      if (url.origin !== location.origin || !url.pathname.startsWith('/download/')) return undefined;
+      return h('a', '', { href: url.href, download: String(msg.name ?? '') }).click();
+    }
+    case 'close':
+      return stop(MSG.ended);
+    case 'error':
+      if (msg.code === 'logged_out') return toLogin();
+      console.error('uikit:', msg.code, msg.message);
+      if (FATAL.includes(msg.code)) stop(`${MSG.error}: ${msg.message}`);
+      return undefined;
+    default:
+      return send({ type: 'error', code: 'unknown_type', message: `unknown message type ${msg.type}` });
+  }
+}
+
+async function notify(msg) {
+  await customElements.whenDefined('wa-toast');
+  const variant = { info: 'brand', success: 'success', warning: 'warning', error: 'danger' }[msg.level] ?? 'neutral';
+  const seconds = msg.timeout ?? (msg.level === 'error' ? 0 : 4);
+  toasts.create(core.text(String(msg.text), ctx?.i18n ?? {}, ctx?.state ?? {}), { variant, duration: seconds * 1000 });
+}
+
+// --- building ------------------------------------------------------------
+
+function build(init) {
+  if (init.protocol !== PROTOCOL || !(init.template?.uikit <= FORMAT)) {
+    send({ type: 'error', code: 'template_invalid', message: `renderer knows template format ${FORMAT}` });
+    return stop(`${MSG.error}: template format ${init.template?.uikit}`);
+  }
+  ctx?.cleanup.forEach((f) => f());
+  ctx = { init, state: init.state, i18n: init.i18n ?? {}, watchers: [], tables: {}, cleanup: [], after: [], dialogs: [] };
+  applyTheme(init.theme, init.mode);
+  document.documentElement.lang = init.lang || 'en';
+  app.replaceChildren(render(init.template.root, null));
+  ctx.after.forEach((f) => f()); // tables and charts need their element in the document
+  overlay.hidden = true;
+  return undefined;
+}
+
+// The system colour scheme changed: rebuild with the same data (charts take colours at build time).
+darkQuery.addEventListener('change', () => ctx?.init.mode === 'system' && build(ctx.init));
+
+function applyTheme(theme, mode) {
+  const dark = mode === 'dark' || (mode !== 'light' && darkQuery.matches);
+  const c = dark ? theme.dark : theme.light;
+  const root = document.documentElement;
+  root.classList.toggle('wa-dark', dark);
+  root.classList.toggle('wa-light', !dark);
+  root.style.fontSize = `${theme.font.size}px`; // the component library sizes everything in rem
+  const px = (v) => `${v}px`;
+  const vars = {
+    '--uk-bg': c.background, '--uk-surface': c.surface, '--uk-surface-alt': c.surface_alt,
+    '--uk-text': c.text, '--uk-muted': c.text_muted, '--uk-border': c.border,
+    '--uk-primary': c.primary, '--uk-danger': c.danger, '--uk-focus': c.focus,
+    '--uk-success': c.success, '--uk-warning': c.warning,
+    '--uk-selection': c.selection, '--uk-on-selection': c.on_selection,
+    '--uk-font': theme.font.family, '--uk-mono': theme.font.mono, '--uk-radius': px(theme.radius),
+    '--uk-s': px(theme.spacing.s), '--uk-m': px(theme.spacing.m), '--uk-l': px(theme.spacing.l),
+    // the same theme, in the names the component library reads
+    '--wa-color-surface-default': c.surface, '--wa-color-surface-raised': c.surface,
+    '--wa-color-surface-lowered': c.background, '--wa-color-surface-border': c.border,
+    '--wa-color-text-normal': c.text, '--wa-color-text-quiet': c.text_muted,
+    '--wa-color-brand-fill-loud': c.primary, '--wa-color-brand-border-loud': c.primary, '--wa-color-brand-on-loud': c.on_primary,
+    '--wa-color-danger-fill-loud': c.danger, '--wa-color-danger-border-loud': c.danger, '--wa-color-danger-on-loud': c.on_danger,
+    '--wa-color-focus': c.focus,
+    '--wa-form-control-background-color': c.surface, '--wa-form-control-border-color': c.border,
+    '--wa-form-control-border-radius': px(theme.radius), '--wa-panel-border-radius': px(theme.radius),
+    '--wa-border-radius-s': px(theme.radius / 2), '--wa-border-radius-m': px(theme.radius), '--wa-border-radius-l': px(theme.radius * 2),
+    '--wa-font-family-body': theme.font.family, '--wa-font-family-heading': theme.font.family, '--wa-font-family-code': theme.font.mono,
+  };
+  for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
+  ctx.colors = c;
+}
+
+// --- state plumbing ------------------------------------------------------
+
+// Runs fn now and again whenever one of the state paths in deps changes.
+function watch(deps, fn) {
+  ctx.watchers.push({ deps, fn });
+  fn();
+}
+
+function refresh(changed) {
+  for (const w of [...ctx.watchers]) {
+    if (changed.some((c) => w.deps.some((d) => core.affects(c, d)))) w.fn();
+  }
+}
+
+const T = (str) => core.text(String(str), ctx.i18n, ctx.state);
+const bindText = (str, apply) => watch(core.textDeps(String(str), ctx.i18n), () => apply(T(str)));
+const read = (binding) => core.get(ctx.state, core.bindingPath(binding));
+
+// The user changed a bound value. Returns false if nothing changed.
+function change(binding, value) {
+  const path = core.bindingPath(binding);
+  if (JSON.stringify(core.get(ctx.state, path) ?? null) === JSON.stringify(value ?? null)) return false;
+  core.applyPatch(ctx.state, [{ path, value }]);
+  send({ type: 'change', path, value });
+  refresh([path]);
+  return true;
+}
+
+function event(el, name, data) {
+  if (name) send({ type: 'event', name, source: el.id, data });
+}
+
+// A scope is the list of input checks of one window or dialog. It also carries the scope's
+// shortcuts (not "keys": arrays have a keys() method), its default button (submit) and, for a dialog, whether it is open (open).
+const validate = (scope) => scope.map((check) => check()).every(Boolean);
+
+// Secret inputs (scope.secrets) never touch the state: their content only travels as event
+// data of the scope's buttons and on_submit, and the fields are emptied right after.
+function takeSecrets(scope) {
+  if (!scope.secrets) return undefined;
+  const secrets = {};
+  for (const { id, ctl } of scope.secrets) {
+    secrets[id] = ctl.value ?? '';
+    ctl.value = '';
+  }
+  return { secrets };
+}
+
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+const keyLabel = (spec) => (MAC ? spec.replace('Ctrl+', '⌘') : spec);
+const addKey = (scope, spec, fire) => spec && (scope.shortcuts ??= []).push({ spec, fire });
+
+// Shortcuts: while a dialog is open only its own work.
+document.addEventListener('keydown', (e) => {
+  if (!ctx?.scope) return;
+  // Delete without Ctrl/Alt belongs to the text field that has the focus
+  const typing = e.composedPath()[0]?.matches?.('input, textarea, [contenteditable]');
+  if (typing && e.key === 'Delete' && !e.ctrlKey && !e.metaKey && !e.altKey) return;
+  const scope = ctx.dialogs.find((d) => d.open()) ?? ctx.scope;
+  const hit = scope.shortcuts?.find((k) => core.keyMatch(k.spec, e, MAC));
+  if (!hit) return;
+  e.preventDefault();
+  hit.fire();
+});
+
+function h(tag, cls, props) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  return Object.assign(node, props);
+}
+
+const controls = new WeakMap(); // wrapper node -> the form control inside it
+
+function render(el, scope) {
+  const node = ELEMENTS[el.type](el, scope);
+  const ctl = controls.get(node) ?? node;
+  if (el.id) node.dataset.uk = el.id;
+  if (el.grow) node.style.flex = `${el.grow} 1 0`;
+  if (el.tooltip) bindText(el.tooltip, (v) => { node.title = v; });
+  if (el.visible !== undefined) watch(core.condDeps(el.visible), () => { node.hidden = !core.cond(el.visible, ctx.state); });
+  if (el.enabled !== undefined) {
+    watch(core.condDeps(el.enabled), () => {
+      const off = !core.cond(el.enabled, ctx.state);
+      ctl.disabled = off;
+      if (el.type === 'table' || el.type === 'tree') ctl.inert = off;
+    });
+  }
+  return node;
+}
+
+const kids = (el, parent, scope) => parent.append(...el.children.map((c) => render(c, scope)));
+
+function box(el, scope, cls) {
+  const node = h('div', `${cls} uk-gap-${el.gap ?? 'm'} uk-pad-${el.padding ?? 'none'}`);
+  if (el.align) node.style.alignItems = { start: 'flex-start', center: 'center', end: 'flex-end', stretch: 'stretch' }[el.align];
+  kids(el, node, scope);
+  return node;
+}
+
+// column/grid with a title: a card with a border and a heading around the box.
+function card(el, node) {
+  if (el.title === undefined) return node;
+  const wrap = h('section', 'uk-card');
+  const head = h('h3', 'uk-card-title');
+  bindText(el.title, (v) => { head.textContent = v; });
+  wrap.append(head, node);
+  return wrap;
+}
+
+const DATA_IMAGE = /^data:image\/(png|jpeg);base64,/;
+
+// --- elements ------------------------------------------------------------
+
+const ELEMENTS = {
+  window(el) {
+    const scope = [];
+    ctx.scope = scope;
+    const root = h('div', 'uk-window');
+    const body = h('div', `uk-body uk-column uk-gap-m uk-pad-${el.padding ?? 'none'}`);
+    const places = { menu: [], toolbar: [], statusbar: [], dialog: [] };
+    for (const child of el.children) {
+      if (places[child.type]) places[child.type].push(render(child, child.type === 'dialog' ? [] : scope));
+      else body.append(render(child, scope));
+    }
+    root.append(...places.menu, ...places.toolbar, body, ...places.statusbar, ...places.dialog);
+    bindText(el.title, (v) => { document.title = v; });
+    return root;
+  },
+
+  row: (el, scope) => box(el, scope, 'uk-row'),
+  column: (el, scope) => card(el, box(el, scope, 'uk-column')),
+  toolbar: (el, scope) => box({ ...el, gap: 's' }, scope, 'uk-toolbar'),
+  statusbar: (el, scope) => box({ ...el, gap: 'l' }, scope, 'uk-statusbar'),
+
+  grid(el, scope) {
+    const node = box(el, scope, 'uk-grid');
+    node.style.setProperty('--uk-cols', el.columns); // uikit.css: at most this many, fewer when narrow
+    return card(el, node);
+  },
+
+  tabs(el, scope) {
+    const group = h('wa-tab-group');
+    const heads = el.children.map((tab, i) => {
+      const head = h('wa-tab', '', { slot: 'nav', panel: `t${i}` });
+      bindText(tab.title, (v) => { head.textContent = v; });
+      const panel = h('wa-tab-panel', '', { name: `t${i}` });
+      const body = h('div', 'uk-column uk-gap-m uk-tabbody');
+      kids(tab, body, scope);
+      panel.append(body);
+      group.append(head, panel);
+      return head;
+    });
+    // A hidden tab cannot stay open: the first visible one is shown instead (Web Awesome then sends wa-tab-show).
+    const open = (i) => {
+      const head = heads[i] && !heads[i].hidden ? heads[i] : heads.find((t) => !t.hidden);
+      if (head) group.active = head.panel;
+    };
+    el.children.forEach((tab, i) => {
+      if (tab.visible === undefined && tab.enabled === undefined) return;
+      const head = heads[i];
+      watch([...core.condDeps(tab.visible), ...core.condDeps(tab.enabled)], () => {
+        const shown = core.cond(tab.visible, ctx.state);
+        head.hidden = !shown;
+        head.toggleAttribute('disabled', !shown || !core.cond(tab.enabled, ctx.state)); // keeps it out of arrow-key focus
+        if (!shown && (group.active || 't0') === head.panel) open(0);
+      });
+    });
+    if (el.value) watch([core.bindingPath(el.value)], () => open(read(el.value) ?? 0));
+    group.addEventListener('wa-tab-show', (e) => {
+      if (e.target !== group) return; // a nested tab group
+      const index = Number(e.detail.name.slice(1));
+      if (!el.value || change(el.value, index)) event(el, el.on_change, { value: index });
+    });
+    return group;
+  },
+
+  split(el, scope) {
+    const split = h('wa-split-panel', '', { position: (el.ratio ?? 0.5) * 100, orientation: el.orientation ?? 'horizontal' });
+    el.children.forEach((child, i) => {
+      const pane = h('div', 'uk-pane', { slot: i ? 'end' : 'start' });
+      pane.append(render(child, scope));
+      split.append(pane);
+    });
+    return split;
+  },
+
+  text(el) {
+    const node = h({ heading: 'h2', subheading: 'h3' }[el.style] ?? 'div', `uk-text uk-text-${el.style ?? 'normal'}`);
+    bindText(el.text, (v) => { node.textContent = v; });
+    return node;
+  },
+
+  input(el, scope) {
+    const multi = el.kind === 'multiline';
+    const ctl = h(multi ? 'wa-textarea' : 'wa-input');
+    if (!multi) ctl.type = el.kind === 'datetime' ? 'datetime-local' : el.kind ?? (el.secret ? 'password' : 'text');
+    const error = h('div', 'uk-error', { hidden: true });
+    error.setAttribute('role', 'alert');
+    const wrap = h('div', 'uk-field');
+    wrap.append(ctl, error);
+    controls.set(wrap, ctl);
+    if (el.label) bindText(el.label, (v) => { ctl.label = v; });
+    if (el.placeholder) bindText(el.placeholder, (v) => { ctl.placeholder = v; });
+    if (el.secret) (scope.secrets ??= []).push({ id: el.id, ctl });
+    else {
+      watch([core.bindingPath(el.value)], () => {
+        const v = read(el.value);
+        const s = v === undefined || v === null ? '' : String(v);
+        if (ctl.value !== s) ctl.value = s; // do not disturb the cursor
+      });
+    }
+    if (el.on_focus) ctl.addEventListener('focus', () => event(el, el.on_focus));
+    const value = () => {
+      const s = ctl.value ?? '';
+      return el.kind === 'number' ? (s === '' ? null : Number(s)) : s;
+    };
+    let own = ''; // message of the field's own validation; wins over the application's error
+    const paint = () => {
+      const msg = own || (el.error ? T(el.error) : '');
+      error.hidden = !msg;
+      error.textContent = msg;
+      wrap.classList.toggle('uk-invalid', !!msg);
+    };
+    const check = () => {
+      const ok = wrap.hidden || ctl.disabled || core.valid(el, value());
+      own = ok ? '' : T(el.message ?? MSG.invalid);
+      paint();
+      return ok;
+    };
+    if (el.error) watch(core.textDeps(String(el.error), ctx.i18n), paint);
+    scope.push(check);
+    const commit = () => {
+      if (el.secret) return check();
+      const v = value();
+      if (!change(el.value, v)) return;
+      check();
+      event(el, el.on_change, { value: v });
+    };
+    if (el.suggestions && !multi) {
+      // The component keeps its field in a shadow root, where a <datalist> cannot reach it: own list.
+      // shortcut: the list opens inside the field's box, so a scrolling parent can clip it;
+      // move it to a popup layer if a project shows suggestions at the bottom edge of a dialog.
+      const list = h('div', 'uk-suggest', { hidden: true });
+      list.setAttribute('role', 'listbox');
+      wrap.append(list);
+      let hits = [];
+      let active = -1;
+      const mark = () => [...list.children].forEach((o, i) => o.setAttribute('aria-selected', String(i === active)));
+      const pick = (s) => { ctl.value = s; list.hidden = true; active = -1; };
+      const show = () => {
+        hits = core.suggest(read(el.suggestions), ctl.value);
+        active = -1;
+        list.replaceChildren(...hits.map((s) => {
+          const option = h('div', 'uk-suggest-item', { textContent: s });
+          option.setAttribute('role', 'option');
+          // mousedown, not click: the field must not lose the focus first
+          option.addEventListener('mousedown', (e) => { e.preventDefault(); pick(s); commit(); });
+          return option;
+        }));
+        list.hidden = !hits.length;
+      };
+      ctl.addEventListener('input', show);
+      ctl.addEventListener('focusin', show);
+      ctl.addEventListener('focusout', () => { list.hidden = true; });
+      // Registered before the Enter handler below, so a marked suggestion is taken over first.
+      ctl.addEventListener('keydown', (e) => {
+        if (list.hidden) return;
+        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+        if (step) {
+          e.preventDefault();
+          active = Math.max(0, Math.min(hits.length - 1, active + step));
+          mark();
+        } else if (e.key === 'Escape') list.hidden = true;
+        else if (e.key === 'Enter' && active >= 0) pick(hits[active]);
+      });
+    }
+    ctl.addEventListener('change', commit);
+    if (el.live) {
+      let timer;
+      ctl.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(commit, 150); });
+    }
+    if (!multi) {
+      ctl.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        commit();
+        if (!el.on_submit) scope.submit?.();
+        else if (validate(scope)) event(el, el.on_submit, takeSecrets(scope));
+      });
+    }
+    return wrap;
+  },
+
+  select(el) {
+    const ctl = h('wa-select');
+    if (el.on_focus) ctl.addEventListener('focus', () => event(el, el.on_focus));
+    if (el.label) bindText(el.label, (v) => { ctl.label = v; });
+    const bound = typeof el.options === 'string';
+    const options = () => (bound ? read(el.options) : el.options) ?? [];
+    const deps = bound ? [core.bindingPath(el.options)] : el.options.flatMap((o) => core.textDeps(String(o.label), ctx.i18n));
+    let shown = '';
+    // Option values may be anything in the state, so the control works with list positions.
+    watch([core.bindingPath(el.value), ...deps], () => {
+      const list = options();
+      const labels = list.map((o) => T(o.label));
+      if (JSON.stringify(labels) !== shown) {
+        shown = JSON.stringify(labels);
+        ctl.replaceChildren(...labels.map((label, i) => h('wa-option', '', { value: String(i), textContent: label })));
+      }
+      const i = list.findIndex((o) => o.value === read(el.value));
+      ctl.value = i < 0 ? '' : String(i);
+    });
+    ctl.addEventListener('change', () => {
+      const option = options()[Number(ctl.value)];
+      if (option && change(el.value, option.value)) event(el, el.on_change, { value: option.value });
+    });
+    if (!el.error) return ctl;
+    const error = h('div', 'uk-error');
+    error.setAttribute('role', 'alert');
+    const wrap = h('div', 'uk-field');
+    wrap.append(ctl, error);
+    controls.set(wrap, ctl);
+    bindText(el.error, (v) => {
+      error.hidden = !v;
+      error.textContent = v;
+      wrap.classList.toggle('uk-invalid', !!v);
+    });
+    return wrap;
+  },
+
+  checkbox: (el) => toggle(el, 'wa-checkbox'),
+  switch: (el) => toggle(el, 'wa-switch'),
+
+  button(el, scope) {
+    const btn = h('wa-button');
+    btn.variant = { primary: 'brand', danger: 'danger' }[el.variant] ?? 'neutral';
+    btn.appearance = btn.variant === 'neutral' ? 'outlined' : 'accent';
+    bindText(el.text, (v) => { btn.textContent = v; });
+    // checkVisibility: also false inside a hidden tab or a closed dialog
+    const fire = () => {
+      if (btn.disabled || !btn.checkVisibility() || (el.validate && !validate(scope))) return;
+      event(el, el.on_click, takeSecrets(scope));
+    };
+    btn.addEventListener('click', fire);
+    addKey(scope, el.shortcut, fire);
+    if (el.default) scope.submit = fire;
+    return btn;
+  },
+
+  stat(el) {
+    // With an event the tile is a real button: focus, Enter/Space and "disabled" come for free.
+    const node = h(el.on_click ? 'button' : 'div', 'uk-stat');
+    const value = h('div', 'uk-stat-value');
+    const label = h('div', 'uk-stat-label');
+    node.append(value, label);
+    bindText(el.text, (v) => { value.textContent = v; });
+    bindText(el.label, (v) => { label.textContent = v; });
+    if (el.variant !== undefined) bindText(el.variant, (v) => { node.dataset.variant = v; });
+    if (el.on_click) {
+      node.type = 'button';
+      node.addEventListener('click', () => event(el, el.on_click));
+    }
+    if (el.active !== undefined) {
+      watch(core.condDeps(el.active), () => {
+        const on = core.cond(el.active, ctx.state);
+        node.classList.toggle('uk-stat-active', on);
+        if (el.on_click) node.setAttribute('aria-pressed', String(on));
+      });
+    }
+    return node;
+  },
+
+  progress(el) {
+    const node = h('div', 'uk-progress');
+    const bar = h('wa-progress-bar');
+    node.append(bar);
+    if (el.label) {
+      const label = h('div', 'uk-progress-label');
+      node.prepend(label);
+      bindText(el.label, (v) => { label.textContent = v; bar.label = v; });
+    }
+    watch([core.bindingPath(el.value)], () => {
+      const v = read(el.value);
+      const known = typeof v === 'number';
+      bar.indeterminate = !known;
+      bar.value = known ? Math.max(0, Math.min(100, v)) : 0;
+    });
+    return node;
+  },
+
+  table(el) {
+    const node = h('div', 'uk-table', { tabIndex: 0 });
+    const key = el.row_key ?? 'id';
+    const keyOf = (row) => row.getData()[key];
+    const align = { start: 'left', center: 'center', end: 'right' };
+    const size = 100; // rows per request of a paged table
+    const rows = () => (el.rows ? read(el.rows) ?? [] : []).map((r) => ({ ...r }));
+    let tab;
+    let ready = false;
+    let selected = null;
+    let pending = null; // open rows_request: { offset, resolve }
+    let lastSort = JSON.stringify({ key: null, dir: 'none' });
+
+    const paint = () => ready && tab.getRows('visible').forEach((r) => r.reformat());
+    const select = (k) => {
+      if (k === selected) return;
+      selected = k;
+      if (el.selected) change(el.selected, k);
+      paint();
+      event(el, el.on_select, { row_key: k });
+    };
+    if (el.selected) {
+      watch([core.bindingPath(el.selected)], () => {
+        selected = read(el.selected) ?? null;
+        paint();
+        // a row of a paged table that is not loaded yet cannot be reached: the promise fails
+        if (ready && selected !== null) tab.scrollToRow(selected, 'nearest', false).catch(() => {});
+      });
+    }
+    if (el.rows) watch([core.bindingPath(el.rows)], () => ready && tab.replaceData(rows()));
+    const conditional = el.columns.filter((c) => c.visible !== undefined);
+    const showColumns = () => ready && conditional.forEach((c) => (core.cond(c.visible, ctx.state) ? tab.showColumn(c.key) : tab.hideColumn(c.key)));
+    if (conditional.length) watch(conditional.flatMap((c) => core.condDeps(c.visible)), showColumns);
+    // Tabulator calls label/disabled when the menu opens, so texts and conditions are current.
+    const menu = (items, k) => items.filter((it) => it.visible === undefined || core.cond(it.visible, ctx.state)).map((it) => (it.separator ? { separator: true } : {
+      label: () => document.createTextNode(T(it.text)), // a node, so the text is never parsed as HTML
+      disabled: () => it.enabled !== undefined && !core.cond(it.enabled, ctx.state),
+      ...(it.items ? { menu: menu(it.items, k) } : { action: () => event(el, it.on_click, { row_key: k }) }),
+    }));
+    const badgeCell = (map) => (cell) => {
+      const box = h('span', 'uk-badges');
+      box.append(...core.badges(cell.getValue(), map).map((b) => h('span', `uk-badge uk-badge-${b.color}`, { textContent: b.text })));
+      return box; // a node, so a cell value is never parsed as HTML
+    };
+
+    // shortcut: a paged table loads its pages one after the other while scrolling (no jump to
+    // row 80,000 without loading what is before it); replace by a windowed model if a project needs it.
+    const request = (_url, _config, params) => new Promise((resolve) => {
+      const sort = params.sort?.[0];
+      const offset = ((params.page ?? 1) - 1) * size;
+      pending = { offset, resolve };
+      send({ type: 'rows_request', id: el.id, offset, count: size, sort: sort && { key: sort.field, dir: sort.dir } });
+    });
+    if (el.paged) {
+      ctx.tables[el.id] = (msg) => {
+        if (msg.reset) {
+          pending = null;
+          if (ready) tab.setData(); // drop everything, ask again from the top
+        } else if (pending?.offset === msg.offset) {
+          const { resolve } = pending;
+          pending = null;
+          resolve({ last_page: Math.max(1, Math.ceil(msg.total / size)), data: msg.rows });
+        }
+      };
+    }
+
+    ctx.after.push(() => {
+      tab = new Tabulator(node, {
+        index: key,
+        height: '100%',
+        layout: 'fitColumns',
+        rowHeight: ctx.init.theme.row_height,
+        nestedFieldSeparator: false,
+        selectableRows: false, // selection lives in the state, see rowFormatter
+        columns: el.columns.map((c) => ({
+          field: c.key,
+          title: c.key,
+          titleFormatter: () => document.createTextNode(T(c.title)), // a node, so the title is never parsed as HTML
+          width: c.width,
+          hozAlign: align[c.align],
+          headerHozAlign: align[c.align],
+          headerSort: !!c.sortable,
+          sorter: () => 0, // the application sorts; this only keeps the arrow in the header
+          ...(c.badges ? { formatter: badgeCell(c.badges) } : {}),
+        })),
+        rowFormatter: (row) => {
+          const on = selected !== null && keyOf(row) === selected;
+          row.getElement().classList.toggle('uk-selected', on);
+          row.getElement().setAttribute('aria-selected', String(on));
+        },
+        ...(el.context_menu
+          ? { rowContextMenu: (_e, row) => { select(keyOf(row)); return menu(el.context_menu, keyOf(row)); } }
+          : {}),
+        ...(el.paged
+          ? { ajaxURL: 'rows', ajaxRequestFunc: request, progressiveLoad: 'scroll', paginationSize: size, sortMode: 'remote' }
+          : { data: rows() }),
+      });
+      tab.on('tableBuilt', () => {
+        ready = true;
+        showColumns();
+        if (el.rows) tab.replaceData(rows());
+      });
+      tab.on('rowClick', (_e, row) => select(keyOf(row)));
+      tab.on('rowDblClick', (_e, row) => event(el, el.on_activate, { row_key: keyOf(row) }));
+      tab.on('dataSorting', (sorters) => {
+        const s = sorters[0];
+        const sort = s ? { key: s.field, dir: s.dir } : { key: null, dir: 'none' };
+        if (JSON.stringify(sort) === lastSort) return;
+        lastSort = JSON.stringify(sort);
+        event(el, el.on_sort, sort);
+      });
+      // A table in a hidden tab has no size when it is built.
+      const resized = new ResizeObserver(() => ready && node.offsetWidth && tab.redraw());
+      resized.observe(node);
+      ctx.cleanup.push(() => { resized.disconnect(); tab.destroy(); });
+    });
+
+    node.addEventListener('keydown', (e) => {
+      if (!ready) return;
+      if (e.key === 'Enter' && selected !== null) return event(el, el.on_activate, { row_key: selected });
+      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const list = tab.getRows('active');
+      const next = list[Math.max(0, Math.min(list.length - 1, list.findIndex((r) => keyOf(r) === selected) + step))];
+      if (!next) return;
+      select(keyOf(next));
+      tab.scrollToRow(next, 'nearest', false).catch(() => {});
+    });
+    return node;
+  },
+
+  tree(el) {
+    const tree = h('wa-tree', '', { selection: 'single' });
+    const ids = new Map(); // node ids may be numbers; the DOM only keeps strings
+    const open = new Set();
+    let first = true;
+    const idOf = (item) => ids.get(item?.dataset.node);
+    const mark = () => {
+      if (!el.selected) return;
+      for (const item of tree.querySelectorAll('wa-tree-item')) item.selected = idOf(item) === read(el.selected);
+    };
+    const item = (n) => {
+      const node = h('wa-tree-item');
+      node.dataset.node = String(n.id);
+      ids.set(String(n.id), n.id);
+      node.expanded = open.has(String(n.id));
+      node.append(String(n.label ?? n.id), ...(n.children ?? []).map(item));
+      return node;
+    };
+    watch([core.bindingPath(el.nodes)], () => {
+      const nodes = read(el.nodes) ?? [];
+      if (first) nodes.forEach((n) => open.add(String(n.id)));
+      first = false;
+      ids.clear();
+      tree.replaceChildren(...nodes.map(item));
+      mark();
+    });
+    if (el.selected) watch([core.bindingPath(el.selected)], mark);
+    tree.addEventListener('wa-expand', (e) => open.add(e.target.dataset.node));
+    tree.addEventListener('wa-collapse', (e) => open.delete(e.target.dataset.node));
+    tree.addEventListener('wa-selection-change', (e) => {
+      const picked = e.detail.selection[0];
+      if (!picked) return;
+      if (!el.selected || change(el.selected, idOf(picked))) event(el, el.on_select, { node_id: idOf(picked) });
+    });
+    const activate = (target) => {
+      const picked = target?.closest?.('wa-tree-item');
+      if (picked) event(el, el.on_activate, { node_id: idOf(picked) });
+    };
+    tree.addEventListener('dblclick', (e) => activate(e.target));
+    tree.addEventListener('keydown', (e) => e.key === 'Enter' && activate(e.target));
+    return tree;
+  },
+
+  menu(el, scope) {
+    const bar = h('div', 'uk-menu');
+    bar.setAttribute('role', 'menubar');
+    const events = new WeakMap();
+    // hidden or inside a hidden entry: its shortcut does nothing
+    const off = (node) => node.disabled || node.closest('[hidden]');
+    const conds = (it, node, shown = node) => {
+      if (it.enabled !== undefined) watch(core.condDeps(it.enabled), () => { node.disabled = !core.cond(it.enabled, ctx.state); });
+      if (it.visible !== undefined) watch(core.condDeps(it.visible), () => { shown.hidden = !core.cond(it.visible, ctx.state); });
+    };
+    const entry = (it) => {
+      if (it.separator) return h('wa-divider');
+      const node = h('wa-dropdown-item');
+      const label = document.createTextNode('');
+      node.append(label);
+      bindText(it.text, (v) => { label.data = v; });
+      conds(it, node);
+      if (it.items) node.append(...it.items.map((sub) => Object.assign(entry(sub), { slot: 'submenu' })));
+      else events.set(node, it.on_click);
+      if (it.shortcut) {
+        node.append(h('span', '', { slot: 'details', textContent: keyLabel(it.shortcut) }));
+        addKey(scope, it.shortcut, () => !off(node) && event(el, it.on_click));
+      }
+      return node;
+    };
+    for (const top of el.items) {
+      if (top.separator) continue;
+      const btn = h('wa-button', '', { appearance: 'plain', variant: 'neutral' });
+      bindText(top.text, (v) => { btn.textContent = v; });
+      if (!top.items) {
+        conds(top, btn);
+        const fire = () => !off(btn) && event(el, top.on_click);
+        btn.addEventListener('click', fire);
+        addKey(scope, top.shortcut, fire);
+        bar.append(btn);
+        continue;
+      }
+      const drop = h('wa-dropdown');
+      conds(top, btn, drop); // hiding the whole dropdown also silences the shortcuts inside
+      btn.slot = 'trigger';
+      drop.append(btn, ...top.items.map(entry));
+      drop.addEventListener('wa-select', (e) => event(el, events.get(e.detail.item)));
+      bar.append(drop);
+    }
+    return bar;
+  },
+
+  dialog(el) {
+    const dlg = h('wa-dialog');
+    bindText(el.title, (v) => { dlg.label = v; });
+    const body = h('div', 'uk-column uk-gap-m');
+    const scope = []; // a dialog validates its own inputs and has its own shortcuts
+    scope.open = () => dlg.open;
+    ctx.dialogs.push(scope);
+    kids(el, body, scope);
+    dlg.append(body);
+    watch([core.bindingPath(el.open)], () => {
+      dlg.open = !!read(el.open);
+      if (!dlg.open) takeSecrets(scope); // closed by the application: empty secret fields
+    });
+    // Closed by the user (X, Escape, click outside). A close ordered by the application finds
+    // the state already false and sends nothing.
+    dlg.addEventListener('wa-hide', (e) => {
+      if (e.target !== dlg) return;
+      takeSecrets(scope);
+      if (change(el.open, false)) event(el, el.on_close);
+    });
+    return dlg;
+  },
+
+  chart(el) {
+    const node = h('div', 'uk-chart');
+    const canvas = h('canvas');
+    canvas.setAttribute('role', 'img');
+    node.append(canvas);
+    const c = ctx.colors;
+    const palette = [c.primary, c.danger, c.success, c.warning];
+    const pie = el.kind === 'pie';
+    const data = () => {
+      const list = read(el.data) ?? [];
+      return {
+        labels: list.map((r) => r[el.x]),
+        datasets: el.y.map((series, i) => ({
+          label: T(series.label),
+          data: list.map((r) => r[series.key]),
+          borderColor: pie ? c.surface : palette[i % palette.length],
+          backgroundColor: pie ? list.map((_, j) => palette[j % palette.length]) : palette[i % palette.length],
+          stepped: !!el.stepped,
+        })),
+      };
+    };
+    const axis = { ticks: { color: c.text_muted }, grid: { color: c.border } };
+    // y_labels: the axis shows exactly the named values, with their text instead of the number.
+    const yAxis = !el.y_labels ? axis : {
+      ...axis,
+      afterBuildTicks: (scale) => { scale.ticks = Object.keys(el.y_labels).map((v) => ({ value: Number(v) })); },
+      ticks: { ...axis.ticks, callback: (v) => T(el.y_labels[v] ?? '') },
+    };
+    let chart;
+    ctx.after.push(() => {
+      chart = new Chart(canvas, {
+        type: el.kind,
+        data: data(),
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          scales: pie ? {} : { x: axis, y: yAxis },
+          plugins: { legend: { labels: { color: c.text } } },
+        },
+      });
+      ctx.cleanup.push(() => chart.destroy());
+    });
+    watch([core.bindingPath(el.data)], () => {
+      if (!chart) return;
+      chart.data = data();
+      chart.update();
+    });
+    return node;
+  },
+
+  richtext(el) {
+    const node = h('div', 'uk-richtext');
+    const inline = (parts) => parts.map((p) => {
+      const part = p.href
+        ? h('a', '', { href: p.href, target: '_blank', rel: 'noopener noreferrer' })
+        : h(p.b ? 'strong' : p.i ? 'em' : p.code ? 'code' : 'span');
+      part.textContent = p.t;
+      return part;
+    });
+    bindText(el.text, (v) => {
+      node.replaceChildren(...core.markdown(v).map((block) => {
+        if (block.kind === 'ul') {
+          const ul = h('ul');
+          ul.append(...block.items.map((parts) => { const li = h('li'); li.append(...inline(parts)); return li; }));
+          return ul;
+        }
+        const b = h(block.kind);
+        b.append(...inline(block.parts));
+        return b;
+      }));
+    });
+    return node;
+  },
+
+  embed(el) {
+    // No allow-same-origin: the embedded page can neither read this window nor the token.
+    const frame = h('iframe', 'uk-embed', { title: MSG.embed, referrerPolicy: 'no-referrer' });
+    frame.setAttribute('sandbox', 'allow-scripts allow-forms');
+    frame.style.height = `${el.height ?? 300}px`;
+    bindText(el.src, (v) => { frame.src = /^https?:\/\//.test(v) ? v : 'about:blank'; });
+    return frame;
+  },
+
+  image(el) {
+    const img = h('img', 'uk-image', { alt: '' });
+    if (el.width) img.style.width = `${el.width}px`;
+    if (el.height) img.style.height = `${el.height}px`;
+    img.style.objectFit = el.fit ?? 'contain';
+    if (el.alt) bindText(el.alt, (v) => { img.alt = v; });
+    // only pictures carried in the data: no request to another server
+    bindText(el.src, (v) => (DATA_IMAGE.test(v) ? (img.src = v) : img.removeAttribute('src')));
+    return img;
+  },
+};
+
+function toggle(el, tag) {
+  const ctl = h(tag);
+  bindText(el.label, (v) => { ctl.textContent = v; });
+  watch([core.bindingPath(el.value)], () => { ctl.checked = !!read(el.value); });
+  ctl.addEventListener('change', () => {
+    if (change(el.value, ctl.checked)) event(el, el.on_change, { value: ctl.checked });
+  });
+  return ctl;
+}
+
+connect();

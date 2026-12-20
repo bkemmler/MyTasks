@@ -1,0 +1,74 @@
+# Anforderungen tasky – Umstieg der Oberfläche auf uikit
+
+Entwurf vom 2026-12-20, abgeleitet aus FRAMEWORK-GAPS.md (Mapping) und Konzept_TaskApp.md.
+Status: ⬜ offen · 🔧 implementiert · ✅ getestet. Gilt für die neue uikit-Oberfläche; Backend,
+Worker und Datenbank bleiben.
+
+## Rahmen
+
+- ⬜ R1 Die React-Oberfläche wird vollständig durch eine uikit-Oberfläche ersetzt; FastAPI, Worker (LLM, Mail) und DB bleiben.
+- 🔧 R2 Die uikit-App läuft im selben Python-Prozess wie das Backend und ruft Repositories/Services direkt auf (kein HTTP-Umweg). *(Phase 1: Start im Lifespan, DB-Brücke `app.ui.run`; Start über uvicorn geprüft)*
+- ✅ R3 Anmeldung über die uikit-Anmeldeseite, geprüft gegen tasky's Nutzer-DB (`users=check`); keine Selbstregistrierung. *(Name ohne Groß/Klein, Sperre/Fehlzähler wie API)*
+- 🔧 R4 Mandantentrennung: Jede Abfrage und jeder Handler arbeitet nur mit Daten von `app.user` (Konzept 5.4). *(Phase 1: `me.`-Zustand und Sprache getrennt, getestet; Datenabfragen folgen ab Phase 2)*
+- ✅ R5 Admin-Rolle über `me.role`; Admin-Handler prüfen die Rolle serverseitig, Ausblenden allein reicht nicht. *(`app.ui.handler(..., admin=True)`)*
+- ✅ R6 Deaktivierte/gelöschte Nutzer werden sofort abgewiesen: jeder Handler prüft „Nutzer aktiv“ (Übergang für G13). *(`app.ui.handler`, auch gesperrte Konten)*
+- ⬜ R7 Android-App nur noch im Pangolin-SSO-Modus; Test hinter Pangolin, dass die uikit-WebSocket durchkommt.
+- 🔧 R8 Sprache DE/EN pro Nutzer, dauerhaft in `User.locale`; Ansicht, Filter und Enter-Modus nur im Speicher (`me.`), nach Neustart Standardwerte. *(Sprache getestet; Ansicht/Filter ab Phase 2)*
+- 🔧 R9 uikit als feste Kopie unter `backend/vendor/uikit/`, Commit-Hash in `UIKIT_VERSION`; kein npm/Node mehr. *(Kopie 0f7bbf4 da, install/update kopieren `vendor/`; npm fällt erst beim Umstieg weg)*
+- ⬜ R9a Übergang: uikit-Oberfläche auf eigenem Port parallel zur React-Oberfläche; erst nach Abnahme zeigt Pangolin auf uikit, dann `frontend/` und npm-Teil aus `install.sh` entfernen.
+- ⬜ R9b `/api/v1` bleibt, lauscht nach dem Umstieg nur auf `127.0.0.1`; FastAPI bleibt Träger von Worker und Health.
+
+- 🔧 R9c uikit lauscht auf Port 5001 (alle Interfaces, einstellbar in `Settings`); nach dem Umstieg zeigt Pangolin auf 5001. *(`TASKS_UI_PORT`, `TASKS_UI_ENABLED`; lokal gestartet, Pangolin offen)*
+- 🔧 R9d Oberflächentexte als `@key` in uikit-`de.json`/`en.json`, übernommen aus den React-Übersetzungen. *(je Phase die Texte der Phase)*
+- 🔧 R9e Tests je Phase in `backend/tests/test_ui_*.py` mit WebSocket-Testclient: Mandantentrennung (A sieht nichts von B), Admin-Aktionen für Nicht-Admins abgewiesen, deaktivierter Nutzer abgewiesen, dazu die Abläufe der Phase. Klicktest im Browser durch den Nutzer am Phasenende.
+
+Vorgehen: Branch `uikit-ui`, ein Commit je Phase samt REQUIREMENTS-Stand. Version 0.9.0 mit Phase 1, +Minor je Phase, 1.0.0 beim Umschalten; Changelog in README-Versionszeile und Commit-Nachricht.
+
+Umsetzungsreihenfolge: R3–R6 → R10–R25 → R30–R31 → R40 → R60–R63 → R50–R52 → R70–R72 → R7 und Umschalten.
+
+## Erfassen
+
+- ⬜ R10 Erfassungsfeld (mehrzeilig, max. 5000 Zeichen, Zähler, Fehlertext), Absenden mit Button und Ctrl+Enter.
+- ⬜ R11 Ctrl+K öffnet den Erfassungsdialog mit Fokus im Feld; Escape schließt.
+
+## Aufgabenliste
+
+- ⬜ R20 Ansichten als Reiter: Heute, Morgen, Woche, Nächste, Eingang, Zur Prüfung, Alle (wie `Tasks.tsx:23-32`).
+- ⬜ R21 Filter je Nutzer: Suche, Status, Priorität, Kategorie, Sortierung, „ohne Datum“, „Erledigte zeigen“.
+- ⬜ R22 Seitenweise Tabelle (Row-Provider je `app.user`) mit Titel, Priorität (Badge), Hinweis-Badges (Prüfen, LLM läuft, Wiederholung), Fällig, Kategorie.
+- ⬜ R23 Erledigen über Kontextmenü, Toolbar-Button und Alt+X; 4 s Rückgängig.
+- ⬜ R24 Priorität, Prüfung bestätigen, Neu verarbeiten, Löschen (mit Bestätigung) über Kontextmenü/Toolbar.
+- ⬜ R25 Live-Aktualisierung, wenn der Worker eine Aufgabe ändert (Ersatz für SSE).
+
+## Detailansicht
+
+- ⬜ R30 Detail-Dialog (Doppelklick oder Toolbar „Details“): Titel, Fälligkeit (Datum+Uhrzeit, +1/+2/+3 Tage, Datum entfernen), ursprüngliche Fälligkeit, Wiederholung, Kategorie, Status, Priorität, „wartet auf“, Beschreibung, Notizen.
+- ⬜ R31 Unteraufgaben anzeigen; Rohtext ein-/ausklappbar.
+
+## Kategorien
+
+- ⬜ R40 Kategorien anlegen, umbenennen, löschen (mit Bestätigung); Farbe aus fester Farbliste (Übergang für G6).
+
+## Reports
+
+- ⬜ R50 Kennzahl-Kacheln, „überfällig“ rot sobald > 0.
+- ⬜ R51 Offen/Erledigt, Suche, Status, Zeitraum 7/30/90/365 Tage; Tabelle, Spalte „Erledigt“ nur in Erledigt.
+- ⬜ R52 Export CSV und JSON als Download.
+
+## Einstellungen
+
+- ⬜ R60 Profil: Anzeigename, E-Mail, Zeitzone, tägliche Zusammenfassung mit Uhrzeit.
+- ⬜ R61 Eigenes Passwort ändern.
+- ⬜ R62 LLM-Konfiguration: URL, Modell (Auswahl oder Freitext), testen, speichern, löschen.
+- ⬜ R63 Mail-Konfiguration: SMTP-Daten, Passwort als Secret, testen, speichern, löschen.
+
+## Admin
+
+- ⬜ R70 Nutzer anlegen, Admin-Recht und Aktiv umschalten, deaktivieren, endgültig löschen, Passwort zurücksetzen.
+- ⬜ R71 Systeminfo: Status, Version, Laufzeit, Ollama-Erreichbarkeit.
+- ⬜ R72 Mail: Testmail senden, Zusammenfassung jetzt senden, Vorschau anzeigen.
+
+## Betrieb
+
+- ⬜ R80 Health-Endpunkt ohne Anmeldung.
+- ⬜ R81 Install-/Update-Skripte und README auf die neue Oberfläche umstellen.

@@ -167,6 +167,7 @@ if [[ "$DRY_RUN" == "true" ]]; then
     log "  [DRY-RUN] rsync $BACKEND_DIR/app/ → $APP_DIR/app/"
 else
     rsync -a --delete "$BACKEND_DIR/app/" "$APP_DIR/app/"
+    rsync -a --delete "$BACKEND_DIR/vendor/" "$APP_DIR/vendor/"
     cp -f "$BACKEND_DIR/pyproject.toml" "$APP_DIR/"
     cp -rf "$BACKEND_DIR/alembic" "$APP_DIR/"
     cp -f "$BACKEND_DIR/alembic.ini" "$APP_DIR/" 2>/dev/null || true

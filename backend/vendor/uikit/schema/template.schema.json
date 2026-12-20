@@ -1,0 +1,565 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://uikit.invalid/schema/template.schema.json",
+  "title": "uikit template, format version 1",
+  "description": "One template, two renderers (web, native). Elements marked \"x-target\": \"web\" are refused by the native renderer. Only the keywords understood by tools/uikit_check.py may be used in this file.",
+  "type": "object",
+  "required": ["uikit", "root"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "uikit": { "const": 1, "description": "Template format version." },
+    "i18n": {
+      "type": "object",
+      "description": "Language code -> translation file, relative to the template. Strings starting with @ are looked up there.",
+      "additionalProperties": { "type": "string" }
+    },
+    "default_lang": { "type": "string" },
+    "root": { "$ref": "#/$defs/el_window" }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+    "event": { "type": "string", "pattern": "^[a-z][a-z0-9_.]*$", "description": "Event name sent to the application. The template contains no logic." },
+    "binding": { "type": "string", "pattern": "^\\{[A-Za-z_][A-Za-z0-9_.]*\\}$", "description": "Path into the application state, e.g. {filter.text}." },
+    "text": { "type": "string", "description": "Literal text, @key for a translation, {path} placeholders allowed in both." },
+    "tooltip": { "$ref": "#/$defs/text", "description": "Hint shown on hover. The native program shows it on button, checkbox and switch only." },
+    "shortcut": {
+      "type": "string",
+      "description": "Key that triggers the click, e.g. Ctrl+S (Cmd on macOS). Order Ctrl, Alt, Shift; a key without modifier only F1-F12 and Delete; Esc is reserved.",
+      "pattern": "^((Ctrl\\+)?(Alt\\+)?(Shift\\+)?(F([1-9]|1[0-2])|Delete)|(Ctrl\\+(Alt\\+)?|Alt\\+)(Shift\\+)?([A-Z0-9]|Enter|F([1-9]|1[0-2])|Delete))$"
+    },
+    "gap": { "enum": ["none", "s", "m", "l"] },
+    "grow": { "type": "number", "minimum": 0, "description": "Share of free space inside row/column. No effect inside a grid." },
+    "condition": {
+      "description": "true/false, {path} (truthy), {!path} (falsy) or a comparison.",
+      "anyOf": [
+        { "type": "boolean" },
+        { "type": "string", "pattern": "^\\{!?[A-Za-z_][A-Za-z0-9_.]*\\}$" },
+        {
+          "type": "object",
+          "required": ["path"],
+          "additionalProperties": false,
+          "properties": {
+            "path": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$" },
+            "eq": {},
+            "ne": {}
+          }
+        }
+      ]
+    },
+    "children": { "type": "array", "items": { "$ref": "#/$defs/element" } },
+    "element": {
+      "oneOf": [
+        { "$ref": "#/$defs/el_row" },
+        { "$ref": "#/$defs/el_column" },
+        { "$ref": "#/$defs/el_grid" },
+        { "$ref": "#/$defs/el_tabs" },
+        { "$ref": "#/$defs/el_split" },
+        { "$ref": "#/$defs/el_text" },
+        { "$ref": "#/$defs/el_input" },
+        { "$ref": "#/$defs/el_select" },
+        { "$ref": "#/$defs/el_checkbox" },
+        { "$ref": "#/$defs/el_switch" },
+        { "$ref": "#/$defs/el_button" },
+        { "$ref": "#/$defs/el_stat" },
+        { "$ref": "#/$defs/el_progress" },
+        { "$ref": "#/$defs/el_table" },
+        { "$ref": "#/$defs/el_tree" },
+        { "$ref": "#/$defs/el_menu" },
+        { "$ref": "#/$defs/el_toolbar" },
+        { "$ref": "#/$defs/el_dialog" },
+        { "$ref": "#/$defs/el_statusbar" },
+        { "$ref": "#/$defs/el_chart" },
+        { "$ref": "#/$defs/el_richtext" },
+        { "$ref": "#/$defs/el_embed" },
+        { "$ref": "#/$defs/el_image" }
+      ]
+    },
+
+    "el_window": {
+      "type": "object",
+      "description": "Root element. menu, toolbar, statusbar and dialog are only allowed as its direct children.",
+      "required": ["type", "title", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "window" },
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text" },
+        "padding": { "$ref": "#/$defs/gap" },
+        "children": { "$ref": "#/$defs/children" }
+      }
+    },
+    "el_row": {
+      "type": "object",
+      "required": ["type", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "row" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "padding": { "$ref": "#/$defs/gap" },
+        "align": { "enum": ["start", "center", "end", "stretch"] },
+        "children": { "$ref": "#/$defs/children" }
+      }
+    },
+    "el_column": {
+      "type": "object",
+      "required": ["type", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "column" },
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text", "description": "Shows the column as a card with a border and this heading." },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "padding": { "$ref": "#/$defs/gap" },
+        "align": { "enum": ["start", "center", "end", "stretch"] },
+        "children": { "$ref": "#/$defs/children" }
+      }
+    },
+    "el_grid": {
+      "type": "object",
+      "description": "Children fill the columns left to right, row by row. In a narrow browser window the web renderer uses fewer columns (one on a phone).",
+      "required": ["type", "columns", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "grid" },
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text", "description": "Shows the grid as a card with a border and this heading." },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "columns": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "gap": { "$ref": "#/$defs/gap" },
+        "children": { "$ref": "#/$defs/children" }
+      }
+    },
+    "el_tabs": {
+      "type": "object",
+      "required": ["type", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tabs" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "value": { "$ref": "#/$defs/binding", "description": "Index of the active tab." },
+        "on_change": { "$ref": "#/$defs/event" },
+        "children": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/el_tab" } }
+      }
+    },
+    "el_tab": {
+      "type": "object",
+      "required": ["type", "title", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tab" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition", "description": "Hides the tab; if it is the active one, the first visible tab is shown." },
+        "enabled": { "$ref": "#/$defs/condition" },
+        "title": { "$ref": "#/$defs/text" },
+        "children": { "$ref": "#/$defs/children" }
+      }
+    },
+    "el_split": {
+      "type": "object",
+      "description": "Two panes with a draggable divider.",
+      "required": ["type", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "split" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "orientation": { "enum": ["horizontal", "vertical"] },
+        "ratio": { "type": "number", "minimum": 0.1, "maximum": 0.9 },
+        "children": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/element" } }
+      }
+    },
+    "el_text": {
+      "type": "object",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "text" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "text": { "$ref": "#/$defs/text" },
+        "tooltip": { "$ref": "#/$defs/tooltip" },
+        "style": { "enum": ["normal", "heading", "subheading", "muted", "mono"] }
+      }
+    },
+    "el_input": {
+      "type": "object",
+      "description": "Validation (required, min, max, min_length, max_length, pattern) is checked by the renderer before on_submit; message is shown on failure. Needs value, unless it is secret.",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "input" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "enabled": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "label": { "$ref": "#/$defs/text" },
+        "value": { "$ref": "#/$defs/binding" },
+        "kind": { "enum": ["text", "number", "password", "date", "time", "datetime", "multiline"], "description": "date: YYYY-MM-DD, time: HH:MM, datetime: YYYY-MM-DDTHH:MM (local time) as string in the state." },
+        "placeholder": { "$ref": "#/$defs/text" },
+        "required": { "type": "boolean" },
+        "min": { "type": "number" },
+        "max": { "type": "number" },
+        "min_length": { "type": "integer", "minimum": 0 },
+        "max_length": { "type": "integer", "minimum": 0 },
+        "pattern": { "type": "string" },
+        "message": { "$ref": "#/$defs/text" },
+        "error": { "$ref": "#/$defs/text", "description": "Error set by the application, e.g. {err.name}; shown under the field when not empty. The field's own validation message wins. Does not block validate buttons." },
+        "tooltip": { "$ref": "#/$defs/tooltip" },
+        "suggestions": { "$ref": "#/$defs/binding", "description": "List of strings offered while typing; free text stays allowed. Web renderer only, the native program ignores it." },
+        "live": { "type": "boolean", "description": "Send the value and on_change while typing (about 150 ms after the last key), not only on Enter or leaving the field." },
+        "secret": { "type": "boolean", "description": "Content never goes into the state: it is sent only as data.secrets.<id> with the button, on_submit or default-button events of the same window or dialog, then the field is cleared (also when the dialog closes). Needs id; value, live and on_change are not allowed." },
+        "on_change": { "$ref": "#/$defs/event" },
+        "on_submit": { "$ref": "#/$defs/event" },
+        "on_focus": { "$ref": "#/$defs/event", "description": "The field got the keyboard focus. No data." }
+      }
+    },
+    "el_select": {
+      "type": "object",
+      "required": ["type", "value", "options"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "select" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "enabled": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "label": { "$ref": "#/$defs/text" },
+        "value": { "$ref": "#/$defs/binding" },
+        "options": {
+          "description": "Fixed list or a binding to a list of {value, label} in the state.",
+          "anyOf": [
+            { "$ref": "#/$defs/binding" },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["value", "label"],
+                "additionalProperties": false,
+                "properties": {
+                  "value": { "type": ["string", "number"] },
+                  "label": { "$ref": "#/$defs/text" }
+                }
+              }
+            }
+          ]
+        },
+        "error": { "$ref": "#/$defs/text", "description": "Error set by the application; shown under the field when not empty." },
+        "tooltip": { "$ref": "#/$defs/tooltip" },
+        "on_change": { "$ref": "#/$defs/event" },
+        "on_focus": { "$ref": "#/$defs/event", "description": "The field got the keyboard focus. No data." }
+      }
+    },
+    "el_checkbox": {
+      "type": "object",
+      "required": ["type", "label", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "checkbox" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "enabled": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "label": { "$ref": "#/$defs/text" },
+        "value": { "$ref": "#/$defs/binding" },
+        "tooltip": { "$ref": "#/$defs/tooltip" },
+        "on_change": { "$ref": "#/$defs/event" }
+      }
+    },
+    "el_switch": {
+      "type": "object",
+      "required": ["type", "label", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "switch" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "enabled": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "label": { "$ref": "#/$defs/text" },
+        "value": { "$ref": "#/$defs/binding" },
+        "tooltip": { "$ref": "#/$defs/tooltip" },
+        "on_change": { "$ref": "#/$defs/event" }
+      }
+    },
+    "el_button": {
+      "type": "object",
+      "required": ["type", "text", "on_click"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "button" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "enabled": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "text": { "$ref": "#/$defs/text" },
+        "variant": { "enum": ["default", "primary", "danger"] },
+        "validate": { "type": "boolean", "description": "Check all inputs of the surrounding window or dialog first; on_click is only sent if they pass." },
+        "default": { "type": "boolean", "description": "In a dialog: Enter in a single-line field of the dialog clicks this button (unless the field has on_submit)." },
+        "shortcut": { "$ref": "#/$defs/shortcut" },
+        "tooltip": { "$ref": "#/$defs/tooltip" },
+        "on_click": { "$ref": "#/$defs/event" }
+      }
+    },
+    "el_stat": {
+      "type": "object",
+      "description": "Tile with a large text (usually a number) and a label below it. With on_click the whole tile is a button. Display only: the property is called text, not value, because a bound value is writable by the renderer.",
+      "required": ["type", "text", "label"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "stat" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "enabled": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "text": { "$ref": "#/$defs/text" },
+        "label": { "$ref": "#/$defs/text" },
+        "variant": {
+          "anyOf": [{ "enum": ["neutral", "primary", "success", "warning", "danger"] }, { "$ref": "#/$defs/binding" }],
+          "description": "Colour of border and number, like the badge colours; {path} lets the application decide. Unknown values show as neutral."
+        },
+        "active": { "$ref": "#/$defs/condition", "description": "Marks the tile, e.g. the statistic filter in use: a light background in the tile's colour (primary border when neutral). Set by the application only." },
+        "tooltip": { "$ref": "#/$defs/tooltip" },
+        "on_click": { "$ref": "#/$defs/event" }
+      }
+    },
+    "el_progress": {
+      "type": "object",
+      "description": "Progress bar. Display only, the renderer never writes the value.",
+      "required": ["type", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "progress" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "value": { "$ref": "#/$defs/binding", "description": "Number 0-100; null or missing in the state shows a running (indeterminate) bar." },
+        "label": { "$ref": "#/$defs/text" }
+      }
+    },
+    "el_table": {
+      "type": "object",
+      "description": "Text cells (web: optionally coloured badges), single row selection. With paged: true the renderer fetches rows on demand (protocol: rows_request/rows) and the element needs an id; rows is then not used.",
+      "required": ["type", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "table" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "enabled": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "rows": { "$ref": "#/$defs/binding" },
+        "paged": { "type": "boolean" },
+        "row_key": { "type": "string", "description": "Field that identifies a row. Default: id." },
+        "selected": { "$ref": "#/$defs/binding", "description": "row_key value of the selected row." },
+        "columns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["key", "title"],
+            "additionalProperties": false,
+            "properties": {
+              "key": { "type": "string" },
+              "title": { "$ref": "#/$defs/text" },
+              "width": { "type": "integer", "minimum": 20 },
+              "align": { "enum": ["start", "center", "end"] },
+              "sortable": { "type": "boolean" },
+              "visible": { "$ref": "#/$defs/condition", "description": "Shows or hides the column. Web renderer only, the native program always shows it." },
+              "badges": {
+                "type": "object",
+                "description": "Cell value -> colour. The cell is shown as a badge; a list cell gives one badge per entry, values without an entry are neutral. Web renderer only, the native program shows plain text.",
+                "additionalProperties": { "enum": ["neutral", "primary", "success", "warning", "danger"] }
+              }
+            }
+          }
+        },
+        "on_select": { "$ref": "#/$defs/event" },
+        "on_activate": { "$ref": "#/$defs/event", "description": "Double click or Enter on a row." },
+        "on_sort": { "$ref": "#/$defs/event", "description": "Sorting is done by the application." },
+        "context_menu": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Right click on a row selects it and opens this menu; on_click of an entry gets {row_key}. Shortcuts are ignored here.",
+          "items": { "$ref": "#/$defs/menu_item" }
+        }
+      }
+    },
+    "el_tree": {
+      "type": "object",
+      "x-target": "web",
+      "description": "nodes: list of {id, label, children}.",
+      "required": ["type", "nodes"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tree" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "enabled": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "nodes": { "$ref": "#/$defs/binding" },
+        "selected": { "$ref": "#/$defs/binding" },
+        "on_select": { "$ref": "#/$defs/event" },
+        "on_activate": { "$ref": "#/$defs/event" }
+      }
+    },
+    "menu_item": {
+      "description": "Either a separator or an entry; an entry has on_click or a submenu in items.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["separator"],
+          "additionalProperties": false,
+          "properties": { "separator": { "const": true } }
+        },
+        {
+          "type": "object",
+          "required": ["text"],
+          "additionalProperties": false,
+          "properties": {
+            "text": { "$ref": "#/$defs/text" },
+            "visible": { "$ref": "#/$defs/condition", "description": "Hides the entry, e.g. { \"path\": \"me.role\", \"eq\": \"admin\" }. A hidden entry's shortcut does nothing." },
+            "enabled": { "$ref": "#/$defs/condition" },
+            "shortcut": { "$ref": "#/$defs/shortcut" },
+            "on_click": { "$ref": "#/$defs/event" },
+            "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/menu_item" } }
+          }
+        }
+      ]
+    },
+    "el_menu": {
+      "type": "object",
+      "description": "Menu bar of the window.",
+      "required": ["type", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "menu" },
+        "id": { "$ref": "#/$defs/id" },
+        "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/menu_item" } }
+      }
+    },
+    "el_toolbar": {
+      "type": "object",
+      "required": ["type", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "toolbar" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "children": { "$ref": "#/$defs/children" }
+      }
+    },
+    "el_dialog": {
+      "type": "object",
+      "description": "Modal dialog, shown while the open binding is true.",
+      "required": ["type", "id", "title", "open", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "dialog" },
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "$ref": "#/$defs/text" },
+        "open": { "$ref": "#/$defs/binding" },
+        "on_close": { "$ref": "#/$defs/event" },
+        "children": { "$ref": "#/$defs/children" }
+      }
+    },
+    "el_statusbar": {
+      "type": "object",
+      "required": ["type", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "statusbar" },
+        "id": { "$ref": "#/$defs/id" },
+        "children": { "$ref": "#/$defs/children" }
+      }
+    },
+    "el_chart": {
+      "type": "object",
+      "x-target": "web",
+      "description": "data: list of objects; x names the category field, y the value fields.",
+      "required": ["type", "kind", "data", "x", "y"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "chart" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "kind": { "enum": ["line", "bar", "pie"] },
+        "data": { "$ref": "#/$defs/binding" },
+        "x": { "type": "string" },
+        "y": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["key", "label"],
+            "additionalProperties": false,
+            "properties": { "key": { "type": "string" }, "label": { "$ref": "#/$defs/text" } }
+          }
+        },
+        "stepped": { "type": "boolean", "description": "Line chart: draw steps instead of slopes (for states that jump)." },
+        "y_labels": {
+          "type": "object",
+          "description": "Y value -> text. The Y axis then shows exactly these values with their text, e.g. { \"0\": \"down\", \"1\": \"up\" }.",
+          "additionalProperties": { "$ref": "#/$defs/text" }
+        }
+      }
+    },
+    "el_richtext": {
+      "type": "object",
+      "x-target": "web",
+      "description": "Formatted text, written as Markdown.",
+      "required": ["type", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "richtext" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "text": { "$ref": "#/$defs/text" }
+      }
+    },
+    "el_embed": {
+      "type": "object",
+      "x-target": "web",
+      "description": "Escape hatch for special cases: shows the page at src in a frame.",
+      "required": ["type", "src"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "embed" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "src": { "$ref": "#/$defs/text" },
+        "height": { "type": "integer", "minimum": 20 }
+      }
+    },
+    "el_image": {
+      "type": "object",
+      "description": "Picture from a data URL (data:image/png;base64,... or data:image/jpeg;base64,...), usually a binding to the state. Other sources are not shown.",
+      "required": ["type", "src"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "image" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "src": { "$ref": "#/$defs/text" },
+        "alt": { "$ref": "#/$defs/text", "description": "Text for screen readers. Web renderer only." },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "fit": { "enum": ["contain", "cover"], "description": "contain (default): whole picture visible; cover: fills the area, edges are cut." }
+      }
+    }
+  }
+}

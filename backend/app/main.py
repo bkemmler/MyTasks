@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import __version__ as _APP_VERSION  # noqa: N812
+from app import ui
 from app.api.health import router as health_router
 from app.api.version import router as version_router
 from app.core.config import settings
@@ -35,9 +37,13 @@ async def lifespan(app: FastAPI):
     worker_enabled = os.environ.get("TASKS_WORKER_ENABLED", "true").lower() == "true"
     if worker_enabled:
         await start_worker()
+    if settings.ui_enabled:
+        ui.start(asyncio.get_running_loop())
     try:
         yield
     finally:
+        if settings.ui_enabled:
+            ui.stop()
         if worker_enabled:
             await stop_worker()
         await engine.dispose()

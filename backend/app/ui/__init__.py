@@ -1,0 +1,142 @@
+"""Web UI on uikit; replaces frontend/ phase by phase (REQUIREMENTS.md R1-R9e).
+
+Runs in the FastAPI process on settings.ui_port. uikit calls handlers in threads, the database
+is async: run() hands a coroutine to the FastAPI event loop and waits for its result.
+Every handler goes through handler(), which refuses inactive users and non-admins (R5, R6):
+uikit keeps a login alive after its user was deactivated.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import logging
+import sys
+from pathlib import Path
+
+from sqlalchemy import func, select
+
+from app.core.config import settings
+from app.core.database import async_session_factory
+from app.core.deps import _naive_utc, authenticate_user
+from app.core.exceptions import UnauthorizedError
+from app.models.user import User
+from app.services.i18n import normalize_locale
+
+# shortcut: vendored copy instead of a package; update by copying uikit again (see UIKIT_VERSION)
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "vendor" / "uikit" / "python"))
+from uikit import App
+
+log = logging.getLogger(__name__)
+
+TEMPLATE = Path(__file__).with_name("tasky.ui.json")
+STATE = {"me": {"role": "user"}}
+LOCALES = {"de": "de-DE", "en": "en-US"}  # same values the React UI stores
+
+ui: App | None = None
+_loop: asyncio.AbstractEventLoop | None = None
+_lang_applied: set[str] = set()
+
+
+def run(coro):
+    """Run a database coroutine on the FastAPI loop from a uikit thread and return its result."""
+    return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout=30)
+
+
+async def _find(db, name: str) -> User | None:
+    # uikit hands in the name lower-cased, tasky stores it as typed. Two users differing only in
+    # case make this raise, which uikit counts as a failed login.
+    result = await db.execute(select(User).where(func.lower(User.username) == name))
+    return result.scalar_one_or_none()
+
+
+async def _check(name: str, password: str) -> bool:
+    async with async_session_factory() as db:
+        user = await _find(db, name)
+        if user is None:
+            return False
+        try:
+            await authenticate_user(db, user.username, password)  # lockout and counters as in the API
+        except UnauthorizedError as e:
+            log.info("UI login refused for %s: %s", name, e.detail)
+            return False
+        await db.commit()  # keeps the reset failure counter
+        return True
+
+
+async def _load(name: str | None) -> User | None:
+    if not name:
+        return None
+    async with async_session_factory() as db:
+        return await _find(db, name)
+
+
+def _usable(user: User | None) -> bool:
+    return bool(user and user.is_active and not (user.locked_until and user.locked_until > _naive_utc()))
+
+
+def current_user(admin: bool = False) -> User | None:
+    """User behind the running handler; None (and a message to the caller) if they may not act."""
+    user = run(_load(ui.user))
+    if not _usable(user):
+        log.warning("UI: refused event for inactive or unknown user %s", ui.user)
+        ui.notify("@err.inactive", level="error")
+        return None
+    if admin and not user.is_admin:
+        log.warning("UI: refused admin event for %s", ui.user)
+        ui.notify("@err.forbidden", level="error")
+        return None
+    return user
+
+
+def handler(name: str, admin: bool = False):
+    """Register func(user, data) for an event; it runs only for an active user (and admin)."""
+    def register(func):
+        def guarded(data):
+            user = current_user(admin)
+            if user is not None:
+                func(user, data)
+        ui.on(name)(guarded)
+        return func
+    return register
+
+
+async def _save_locale(user_id: int, locale: str) -> None:
+    async with async_session_factory() as db:
+        user = await db.get(User, user_id)
+        user.locale = locale
+        await db.commit()
+
+
+def _register() -> None:
+    @ui.on("uikit.connect")
+    def connected(data):
+        user = run(_load(data["user"]))
+        if not _usable(user):
+            return
+        ui.set("me.role", "admin" if user.is_admin else "user")
+        if user.username.lower() not in _lang_applied:  # once per login name, set_lang resends the init
+            _lang_applied.add(user.username.lower())
+            ui.set_lang(normalize_locale(user.locale))
+
+    for lang in LOCALES:
+        @handler(f"lang.{lang}")
+        def switch(user, data, lang=lang):
+            run(_save_locale(user.id, LOCALES[lang]))  # mails from the worker use it too
+            ui.set_lang(lang)
+
+
+def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
+          port: int = settings.ui_port) -> App:
+    """Build the UI and start listening; loop is the running FastAPI event loop."""
+    global ui, _loop
+    _loop = loop
+    _lang_applied.clear()
+    ui = App(TEMPLATE, state=copy.deepcopy(STATE), host=host, port=port, users=lambda n, p: run(_check(n, p)))
+    _register()
+    ui.start()
+    return ui
+
+
+def stop() -> None:
+    if ui is not None:
+        ui.close()

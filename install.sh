@@ -206,6 +206,7 @@ fi
 
 log "Kopiere Backend-Code nach $APP_DIR/..."
 rsync -a --delete "$BACKEND_DIR/app/" "$APP_DIR/app/"
+rsync -a --delete "$BACKEND_DIR/vendor/" "$APP_DIR/vendor/"
 cp -f "$BACKEND_DIR/pyproject.toml" "$APP_DIR/"
 cp -f "$BACKEND_DIR/evaluate.py" "$APP_DIR/" 2>/dev/null || true
 cp -f "$BACKEND_DIR/eval_set.json" "$APP_DIR/" 2>/dev/null || true
@@ -527,6 +528,7 @@ cat <<EOF
 MyTasks läuft jetzt.
 
   Web-UI:        http://<server>:5000/
+  Neue Web-UI:   http://<server>:5001/  (uikit, im Aufbau)
   API:            http://<server>:5000/api/v1/
   Health:         http://<server>:5000/api/v1/health
   Via Nginx:      http://<server>:8080/

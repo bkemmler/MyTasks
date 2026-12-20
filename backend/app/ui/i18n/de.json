@@ -1,0 +1,12 @@
+{
+  "app.title": "MyTasks",
+  "menu.lang": "Sprache",
+  "nav.tasks": "Aufgaben",
+  "nav.categories": "Kategorien",
+  "nav.reports": "Berichte",
+  "nav.settings": "Einstellungen",
+  "nav.admin": "Admin",
+  "nav.logout": "Abmelden",
+  "err.inactive": "Dein Konto ist deaktiviert oder gesperrt. Bitte abmelden.",
+  "err.forbidden": "Admin-Rechte erforderlich."
+}

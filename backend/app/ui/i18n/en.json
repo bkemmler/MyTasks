@@ -1,0 +1,12 @@
+{
+  "app.title": "MyTasks",
+  "menu.lang": "Language",
+  "nav.tasks": "Tasks",
+  "nav.categories": "Categories",
+  "nav.reports": "Reports",
+  "nav.settings": "Settings",
+  "nav.admin": "Admin",
+  "nav.logout": "Log out",
+  "err.inactive": "Your account is deactivated or locked. Please log out.",
+  "err.forbidden": "Admin rights required."
+}

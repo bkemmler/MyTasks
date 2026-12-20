@@ -24,6 +24,8 @@ class Settings(BaseSettings):
     database_url: str = f"sqlite+aiosqlite:///{Path.cwd() / 'var' / 'tasks.db'}"
     bind_host: str = "0.0.0.0"
     bind_port: int = 5000
+    ui_enabled: bool = True  # uikit web UI (app/ui), same host as bind_host
+    ui_port: int = 5001
     log_level: str = "INFO"
     secret_key: str = "change-me-in-production-use-env-or-file"
     secret_key_file: str = ""
