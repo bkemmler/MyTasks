@@ -134,6 +134,7 @@ async def reset_password(
     user.must_change_password = True
     user.updated_at = naive_utc_now()
     await db.commit()
+    await audit(db, "admin.user.reset_password", user_id=admin.id, target=str(user_id))
     return {"detail": "Passwort zurückgesetzt"}
 
 

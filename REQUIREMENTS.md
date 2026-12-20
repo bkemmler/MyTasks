@@ -74,9 +74,11 @@ Phase 5 (0.13.0): Serverseite in `tests/test_ui_settings.py` getestet (Ollama un
 
 ## Admin
 
-- ⬜ R70 Nutzer anlegen, Admin-Recht und Aktiv umschalten, deaktivieren, endgültig löschen, Passwort zurücksetzen.
-- ⬜ R71 Systeminfo: Status, Version, Laufzeit, Ollama-Erreichbarkeit.
-- ⬜ R72 Mail: Testmail senden, Zusammenfassung jetzt senden, Vorschau anzeigen.
+Phase 7 (0.15.0): Serverseite in `tests/test_ui_admin.py` getestet (Ollama, SMTP und Versand gemockt); Browser-Klicktest und echter Versand offen.
+
+- 🔧 R70 Nutzer anlegen, Admin-Recht und Aktiv umschalten, deaktivieren, endgültig löschen, Passwort zurücksetzen. *(Zu kurzes Passwort, Name doppelt ohne Groß-/Kleinschreibung, Anlegen, Umschalten, eigenes Konto gesperrt, unbekannte ID, Passwort-Reset mit Abweichung/zu kurz/Erfolg, Deaktivieren, Löschen, Nachladen beim Tab-Öffnen, Audit, Nicht-Admin und deaktivierter Admin abgewiesen getestet)*
+- 🔧 R71 Systeminfo: Status, Version, Laufzeit, Ollama-Erreichbarkeit. *(Version getestet; Ollama über die eigene LLM-Konfiguration des Admins: nicht konfiguriert/nicht erreichbar/erreichbar getestet)*
+- 🔧 R72 Mail: Testmail senden, Zusammenfassung jetzt senden, Vorschau anzeigen. *(Ungültige Adresse, Testmail, Versand an alle außer dem Admin, Vorschau als Text getestet)*
 
 ## Betrieb
 

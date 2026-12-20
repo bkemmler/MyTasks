@@ -119,6 +119,7 @@ def _register() -> None:
         categories.on_connect(user)
         settings_tab.on_connect(user)
         reports.on_connect(user)
+        admin.on_connect(user)
         if user.username.lower() not in _lang_applied:  # once per login name, set_lang resends the init
             _lang_applied.add(user.username.lower())
             ui.set_lang(normalize_locale(user.locale))
@@ -129,10 +130,19 @@ def _register() -> None:
             run(_save_locale(user.id, LOCALES[lang]))  # mails from the worker use it too
             ui.set_lang(lang)
 
+    @handler("main.tab")  # uikit keeps one handler per event, so the tabs share this one
+    def tab(user, data):
+        index = ui.get("me.tab")
+        if index == reports.REPORTS_TAB:
+            reports.on_connect(user)
+        elif index == admin.ADMIN_TAB:
+            admin.reload(user)  # does nothing for non-admins
+
     tasks.register()
     categories.register()
     settings_tab.register()
     reports.register()
+    admin.register()
 
 
 def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
@@ -146,7 +156,8 @@ def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
     state["me"]["c"] = copy.deepcopy(categories.DEFAULTS)
     state["me"]["s"] = copy.deepcopy(settings_tab.DEFAULTS)
     state["me"]["r"] = copy.deepcopy(reports.DEFAULTS)
-    state["me"]["tab"] = 0  # main tab index; opening the reports tab reloads it
+    state["me"]["a"] = copy.deepcopy(admin.DEFAULTS)
+    state["me"]["tab"] = 0  # main tab index; opening the reports or admin tab reloads it
     ui = App(TEMPLATE, state=state, host=host, port=port, users=lambda n, p: run(_check(n, p)))
     _register()
     ui.start()
@@ -163,4 +174,4 @@ def stop() -> None:
         ui = None
 
 
-from app.ui import categories, reports, settings_tab, tasks  # noqa: E402  (import last)
+from app.ui import admin, categories, reports, settings_tab, tasks  # noqa: E402  (import last)

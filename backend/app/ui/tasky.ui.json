@@ -259,7 +259,69 @@
               ] }
             ] }
           ] },
-          { "type": "tab", "title": "@nav.admin", "visible": { "path": "me.role", "eq": "admin" }, "children": [] }
+          { "type": "tab", "title": "@nav.admin", "visible": { "path": "me.role", "eq": "admin" }, "children": [
+            { "type": "column", "title": "@admin.users", "gap": "s", "children": [
+              { "type": "row", "gap": "s", "align": "end", "children": [
+                { "type": "input", "id": "a_n_name", "label": "@admin.username", "value": "{me.a.n_name}",
+                  "required": true, "max_length": 255, "message": "@admin.username_invalid" },
+                { "type": "input", "id": "a_new_pw", "kind": "password", "secret": true, "label": "@admin.password",
+                  "max_length": 255 },
+                { "type": "input", "id": "a_n_display", "label": "@admin.display_name", "value": "{me.a.n_display}",
+                  "placeholder": "@settings.optional", "max_length": 255 },
+                { "type": "checkbox", "label": "@admin.is_admin", "value": "{me.a.n_admin}" },
+                { "type": "button", "text": "@admin.create", "variant": "primary", "validate": true, "on_click": "admin.create" }
+              ] },
+              { "type": "row", "gap": "s", "children": [
+                { "type": "button", "text": "@admin.toggle_admin", "on_click": "admin.toggle_admin", "enabled": "{me.a.sel}" },
+                { "type": "button", "text": "@admin.toggle_active", "on_click": "admin.toggle_active", "enabled": "{me.a.sel}" },
+                { "type": "button", "text": "@admin.reset", "on_click": "admin.reset_ask", "enabled": "{me.a.sel}" },
+                { "type": "button", "text": "@admin.delete", "variant": "danger", "on_click": "admin.delete_ask", "enabled": "{me.a.sel}" }
+              ] },
+              { "type": "table", "id": "a_users", "rows": "{me.a.rows}", "row_key": "id", "selected": "{me.a.sel}",
+                "visible": "{me.a.has_rows}",
+                "context_menu": [
+                  { "text": "@admin.toggle_admin", "on_click": "admin.toggle_admin" },
+                  { "text": "@admin.toggle_active", "on_click": "admin.toggle_active" },
+                  { "text": "@admin.reset", "on_click": "admin.reset_ask" },
+                  { "separator": true },
+                  { "text": "@admin.delete", "on_click": "admin.delete_ask" }
+                ],
+                "columns": [
+                  { "key": "username", "title": "@admin.username" },
+                  { "key": "name", "title": "@admin.name" },
+                  { "key": "role", "title": "@admin.role", "width": 110,
+                    "badges": { "Admin": "primary", "User": "neutral", "Nutzer": "neutral" } },
+                  { "key": "status", "title": "@admin.status", "width": 110,
+                    "badges": { "aktiv": "success", "active": "success", "inaktiv": "neutral", "inactive": "neutral" } }
+                ] }
+            ] },
+            { "type": "column", "title": "@admin.system", "gap": "s", "children": [
+              { "type": "row", "gap": "s", "children": [
+                { "type": "stat", "grow": 1, "text": "{me.a.status}", "label": "@admin.status" },
+                { "type": "stat", "grow": 1, "text": "{me.a.version}", "label": "@admin.version" },
+                { "type": "stat", "grow": 1, "text": "{me.a.uptime}", "label": "@admin.uptime" },
+                { "type": "stat", "grow": 1, "text": "{me.a.ollama}", "label": "Ollama", "variant": "{me.a.ollama_var}",
+                  "on_click": "admin.ollama" }
+              ] },
+              { "type": "row", "gap": "s", "align": "center", "children": [
+                { "type": "button", "text": "@admin.ollama_check", "on_click": "admin.ollama" },
+                { "type": "text", "text": "@admin.ollama_hint", "style": "muted" }
+              ] }
+            ] },
+            { "type": "column", "title": "@admin.mail", "gap": "s", "children": [
+              { "type": "text", "text": "@admin.test_hint", "style": "muted" },
+              { "type": "row", "gap": "s", "align": "end", "children": [
+                { "type": "input", "id": "a_to", "grow": 1, "value": "{me.a.to}", "placeholder": "empfaenger@example.com",
+                  "max_length": 255, "pattern": "[^@\\s]+@[^@\\s]+\\.[^@\\s]+", "message": "@settings.email_invalid" },
+                { "type": "button", "text": "@admin.send_test", "validate": true, "on_click": "admin.mail_test" }
+              ] },
+              { "type": "text", "text": "@admin.summary_hint", "style": "muted" },
+              { "type": "row", "gap": "s", "children": [
+                { "type": "button", "text": "@admin.send_all", "variant": "primary", "on_click": "admin.summary_send" },
+                { "type": "button", "text": "@admin.preview", "on_click": "admin.preview" }
+              ] }
+            ] }
+          ] }
         ]
       },
       {
@@ -386,6 +448,38 @@
             { "type": "button", "text": "@settings.delete", "variant": "danger", "on_click": "settings.mail_delete" },
             { "type": "button", "text": "@btn.cancel", "on_click": "settings.mail_delete_cancel", "default": true }
           ] }
+        ]
+      },
+      {
+        "type": "dialog", "id": "a_del_dlg", "title": "@admin.delete", "open": "{me.a.del_open}",
+        "children": [
+          { "type": "text", "text": "@admin.delete_confirm" },
+          { "type": "text", "text": "@admin.delete_hint", "style": "muted" },
+          { "type": "row", "gap": "s", "children": [
+            { "type": "button", "text": "@admin.deactivate", "on_click": "admin.deactivate" },
+            { "type": "button", "text": "@admin.hard_delete", "variant": "danger", "on_click": "admin.delete_hard" },
+            { "type": "button", "text": "@btn.cancel", "on_click": "admin.delete_cancel", "default": true }
+          ] }
+        ]
+      },
+      {
+        "type": "dialog", "id": "a_rp_dlg", "title": "@admin.reset", "open": "{me.a.rp_open}",
+        "children": [
+          { "type": "text", "text": "@admin.reset_for" },
+          { "type": "input", "id": "a_rp1", "kind": "password", "secret": true, "label": "@settings.pw_new" },
+          { "type": "input", "id": "a_rp2", "kind": "password", "secret": true, "label": "@settings.pw_new2" },
+          { "type": "text", "text": "@admin.reset_hint", "style": "muted" },
+          { "type": "row", "gap": "s", "children": [
+            { "type": "button", "text": "@btn.save", "variant": "primary", "default": true, "on_click": "admin.reset" },
+            { "type": "button", "text": "@btn.cancel", "on_click": "admin.reset_cancel" }
+          ] }
+        ]
+      },
+      {
+        "type": "dialog", "id": "a_preview_dlg", "title": "@admin.preview", "open": "{me.a.preview_open}",
+        "children": [
+          { "type": "text", "text": "{me.a.preview}", "style": "mono" },
+          { "type": "button", "text": "@btn.close", "on_click": "admin.preview_close", "default": true }
         ]
       }
     ]

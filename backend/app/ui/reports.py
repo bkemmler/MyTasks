@@ -69,6 +69,7 @@ def _reload(user) -> None:
 
 
 def on_connect(user) -> None:
+    """Also called when the reports tab is opened (main.tab in app/ui/__init__.py)."""
     _reload(user)
 
 
@@ -78,11 +79,6 @@ def register() -> None:
     @handler("reports.filter")
     def filter_(user, data):
         _reload(user)
-
-    @handler("main.tab")
-    def tab(user, data):
-        if ui.get("me.tab") == REPORTS_TAB:
-            _reload(user)
 
     for fmt in ("csv", "json"):
         @handler(f"reports.export_{fmt}")
