@@ -2,8 +2,9 @@
 
 Self-hosted task application (FastAPI + SQLite + React) that turns free-form text into structured tasks — primarily via local rule-based extraction, with an optional Ollama model as fallback.
 
-**Version:** 0.13.0 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
+**Version:** 0.14.0 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
 
+Changelog 0.14.0: uikit web UI phase 6 — reports tab: key figure tiles (overdue turns red above 0), open/done list with search, status and period filter, CSV and JSON export as download.
 Changelog 0.13.0: uikit web UI phase 5 — settings tab: profile (display name, email, time zone, daily summary time), change own password, LLM configuration (test and load models, save, delete) and mail configuration (SMTP data, password as secret field, test email, delete).
 Changelog 0.12.0: uikit web UI phase 4 — categories tab: create, rename, recolour (fixed colour list), delete with confirmation; tasks of a deleted category are kept without a category.
 Changelog 0.11.1: install fix — depend on `sqlalchemy[asyncio]` so pip installs `greenlet`; SQLAlchemy 2.1 no longer pulls it in and the API failed to start on fresh installs.
@@ -71,8 +72,9 @@ The React UI is being replaced by a [uikit](https://github.com/bkemmler/uikit) U
 - **Task details:** double-click a row, press Enter, Alt+D or use the context menu. Edit title, due date and time (+1/+2/+3 days, ✕ clears it), recurrence, category, status, priority, waiting for, description and notes; subtasks and the original raw text are shown read-only. Save (Enter) writes only the fields you changed, so a concurrent LLM update to other fields is kept; Cancel or Escape discards.
 - **Categories tab:** add a category (name + colour), edit it (double-click, Enter, toolbar or context menu) to rename or recolour, delete with confirmation; tasks of a deleted category are kept without a category. Colours come from a fixed list of eight, because uikit has no colour picker yet; a colour set earlier in the React UI is kept and shown as its hex value.
 - **Settings tab:** profile (an empty email clears it), change own password (dialog; a wrong current password counts towards the login lockout), LLM configuration (test the URL to load the model list, otherwise type the model; empty model = disabled) and mail configuration (the SMTP password is a secret field: leave it empty to keep the stored one; the test email goes to the profile email, else to the from address). LLM and mail use the same code as the API, including the audit log. Passwords are never logged or kept in the UI state.
+- **Reports tab:** tiles for created, completed, completion rate, overdue (red above 0) and average completion time over the chosen period (7/30/90/365 days). The list shows open tasks (or done ones in the "Done" view, with the extra "Completed" column), filtered by search and status, at most 500 rows. Unlike the React UI, "Open" hides done and cancelled tasks unless a status is chosen, and there is no reopen button. Data reloads on connect, when the tab is opened and on every filter change. Export (CSV/JSON) always covers all own tasks, as the API export does, and arrives as a one-time download link.
 - uikit is a vendored copy in `backend/vendor/uikit/`; the version is in `UIKIT_VERSION`. To update, copy `python/uikit`, `web`, `schema` and `themes` from uikit again.
-- Tests: `uv run --no-sync --directory backend pytest tests/test_ui_auth.py tests/test_ui_tasks.py tests/test_ui_categories.py tests/test_ui_settings.py`
+- Tests: `uv run --no-sync --directory backend pytest tests/test_ui_auth.py tests/test_ui_tasks.py tests/test_ui_categories.py tests/test_ui_settings.py tests/test_ui_reports.py`
 
 LLM and email are configured **per user** in the app under **Settings**:
 

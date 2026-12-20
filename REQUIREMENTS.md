@@ -57,9 +57,11 @@ Phase 4 (0.12.0): Serverseite in `tests/test_ui_categories.py` getestet; Browser
 
 ## Reports
 
-- ⬜ R50 Kennzahl-Kacheln, „überfällig“ rot sobald > 0.
-- ⬜ R51 Offen/Erledigt, Suche, Status, Zeitraum 7/30/90/365 Tage; Tabelle, Spalte „Erledigt“ nur in Erledigt.
-- ⬜ R52 Export CSV und JSON als Download.
+Phase 6 (0.14.0): Serverseite in `tests/test_ui_reports.py` getestet; Browser-Klicktest (Farbe der Kachel, Spalten-Sichtbarkeit, Download im Browser) offen.
+
+- 🔧 R50 Kennzahl-Kacheln, „überfällig“ rot sobald > 0. *(Werte und Variante „danger“/„neutral“ getestet)*
+- 🔧 R51 Offen/Erledigt, Suche, Status, Zeitraum 7/30/90/365 Tage; Tabelle, Spalte „Erledigt“ nur in Erledigt. *(Ansichten, Suche inkl. „wartet auf“, Status, gefälschter Status, Zeitraum, Nachladen beim Tab-Öffnen, Trennung zwischen Nutzern getestet)*
+- 🔧 R52 Export CSV und JSON als Download. *(Inhalt nur eigene Aufgaben, Link für anderen Nutzer gesperrt getestet)*
 
 ## Einstellungen
 

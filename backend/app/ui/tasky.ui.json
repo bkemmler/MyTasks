@@ -28,6 +28,8 @@
         "type": "tabs",
         "id": "main_tabs",
         "grow": 1,
+        "value": "{me.tab}",
+        "on_change": "main.tab",
         "children": [
           { "type": "tab", "title": "@nav.tasks", "children": [
             { "type": "row", "gap": "s", "align": "end", "children": [
@@ -141,7 +143,50 @@
             { "type": "text", "text": "@categories.empty", "style": "muted", "visible": "{!me.c.has_rows}" },
             { "type": "text", "text": "@categories.legend", "style": "muted" }
           ] },
-          { "type": "tab", "title": "@nav.reports", "children": [] },
+          { "type": "tab", "title": "@nav.reports", "children": [
+            { "type": "row", "gap": "s", "children": [
+              { "type": "stat", "grow": 1, "text": "{me.r.created}", "label": "@reports.created" },
+              { "type": "stat", "grow": 1, "text": "{me.r.completed}", "label": "@reports.completed" },
+              { "type": "stat", "grow": 1, "text": "{me.r.rate}", "label": "@reports.rate" },
+              { "type": "stat", "grow": 1, "text": "{me.r.overdue}", "label": "@reports.overdue", "variant": "{me.r.overdue_var}" },
+              { "type": "stat", "grow": 1, "text": "{me.r.avg}", "label": "@reports.avg_hours" }
+            ] },
+            { "type": "tabs", "id": "r_view", "value": "{me.r.view}", "on_change": "reports.filter", "children": [
+              { "type": "tab", "title": "@reports.open", "children": [] },
+              { "type": "tab", "title": "@reports.done", "children": [] }
+            ] },
+            { "type": "row", "gap": "s", "align": "end", "children": [
+              { "type": "input", "id": "r_search", "value": "{me.r.search}", "placeholder": "@filter.search",
+                "live": true, "on_change": "reports.filter" },
+              { "type": "select", "id": "r_status", "value": "{me.r.status}", "on_change": "reports.filter", "options": [
+                { "value": "", "label": "@filter.status_all" },
+                { "value": "offen", "label": "@status.offen" },
+                { "value": "in_bearbeitung", "label": "@status.in_bearbeitung" },
+                { "value": "wartend", "label": "@status.wartend" },
+                { "value": "erledigt", "label": "@status.erledigt" },
+                { "value": "abgebrochen", "label": "@status.abgebrochen" }
+              ] },
+              { "type": "select", "id": "r_days", "value": "{me.r.days}", "on_change": "reports.filter", "options": [
+                { "value": 7, "label": "@reports.days7" }, { "value": 30, "label": "@reports.days30" },
+                { "value": 90, "label": "@reports.days90" }, { "value": 365, "label": "@reports.days365" }
+              ] },
+              { "type": "row", "grow": 1, "children": [] },
+              { "type": "button", "text": "@reports.export_csv", "on_click": "reports.export_csv" },
+              { "type": "button", "text": "@reports.export_json", "on_click": "reports.export_json" }
+            ] },
+            { "type": "table", "id": "r_tasks", "grow": 1, "rows": "{me.r.rows}", "row_key": "uuid", "visible": "{me.r.has_rows}",
+              "columns": [
+                { "key": "title", "title": "@col.title" },
+                { "key": "status", "title": "@reports.status", "width": 130 },
+                { "key": "prio", "title": "@col.prio", "width": 70, "align": "center",
+                  "badges": { "P1": "danger", "P2": "warning", "P3": "primary", "P4": "neutral" } },
+                { "key": "due", "title": "@col.due", "width": 150 },
+                { "key": "completed", "title": "@reports.completed_at", "width": 150, "visible": { "path": "me.r.view", "eq": 1 } },
+                { "key": "created", "title": "@reports.created_at", "width": 110 }
+              ] },
+            { "type": "text", "text": "@reports.empty", "style": "muted", "visible": "{!me.r.has_rows}" },
+            { "type": "text", "text": "@reports.count", "style": "muted" }
+          ] },
           { "type": "tab", "title": "@nav.settings", "children": [
             { "type": "column", "title": "@settings.profile", "gap": "s", "children": [
               { "type": "text", "text": "@settings.logged_in_as", "style": "muted" },

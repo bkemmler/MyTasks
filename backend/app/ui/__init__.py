@@ -118,6 +118,7 @@ def _register() -> None:
         tasks.on_connect(user)
         categories.on_connect(user)
         settings_tab.on_connect(user)
+        reports.on_connect(user)
         if user.username.lower() not in _lang_applied:  # once per login name, set_lang resends the init
             _lang_applied.add(user.username.lower())
             ui.set_lang(normalize_locale(user.locale))
@@ -131,6 +132,7 @@ def _register() -> None:
     tasks.register()
     categories.register()
     settings_tab.register()
+    reports.register()
 
 
 def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
@@ -143,6 +145,8 @@ def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
     state["me"].update(copy.deepcopy(tasks.DEFAULTS))
     state["me"]["c"] = copy.deepcopy(categories.DEFAULTS)
     state["me"]["s"] = copy.deepcopy(settings_tab.DEFAULTS)
+    state["me"]["r"] = copy.deepcopy(reports.DEFAULTS)
+    state["me"]["tab"] = 0  # main tab index; opening the reports tab reloads it
     ui = App(TEMPLATE, state=state, host=host, port=port, users=lambda n, p: run(_check(n, p)))
     _register()
     ui.start()
@@ -159,4 +163,4 @@ def stop() -> None:
         ui = None
 
 
-from app.ui import categories, settings_tab, tasks  # noqa: E402  (they import this module: last)
+from app.ui import categories, reports, settings_tab, tasks  # noqa: E402  (import last)

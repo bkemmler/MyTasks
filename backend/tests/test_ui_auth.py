@@ -98,6 +98,7 @@ def connect(app, clients, name, password):
     resp = log_in(app, name, password)
     assert resp.status == 303, resp.status
     c = Client(app.port, cookie=resp.getheader("Set-Cookie").split(";")[0])
+    c.cookie = resp.getheader("Set-Cookie").split(";")[0]  # for downloads
     clients.append(c)
     c.send({"type": "hello", "protocol": 1, "renderer": "web"})
     assert c.recv()["type"] == "init"

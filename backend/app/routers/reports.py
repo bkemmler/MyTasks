@@ -28,7 +28,25 @@ async def export_tasks(
     db: AsyncSession = Depends(get_db),
 ):
     """Datenexport (DSGVO Art. 20 — Recht auf Datenübertragbarkeit)."""
-    repo = TaskRepository(db, current_user.id)
+    content = await export_content(db, current_user.id, format, since, until, include_completed)
+    media = "application/json" if format == "json" else "text/csv; charset=utf-8"
+    return StreamingResponse(
+        iter([content]),
+        media_type=media,
+        headers={"Content-Disposition": f"attachment; filename=MyTasks-export-{current_user.id}.{format}"},
+    )
+
+
+async def export_content(
+    db: AsyncSession,
+    user_id: int,
+    format: str,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    include_completed: bool = True,
+) -> str:
+    """Export file content (json or csv); shared by the API and the uikit UI."""
+    repo = TaskRepository(db, user_id)
     tasks = await repo.get_all(
         include_completed=include_completed, limit=10_000
     )
@@ -74,17 +92,10 @@ async def export_tasks(
         )
 
     if format == "json":
-        content = json.dumps(
+        return json.dumps(
             {"exported_at": datetime.now(UTC).isoformat(), "tasks": rows},
             ensure_ascii=False,
             indent=2,
-        )
-        return StreamingResponse(
-            iter([content]),
-            media_type="application/json",
-            headers={
-                "Content-Disposition": f"attachment; filename=MyTasks-export-{current_user.id}.json"
-            },
         )
 
     output = io.StringIO()
@@ -98,13 +109,7 @@ async def export_tasks(
         for row in rows:
             row["subtasks"] = json.dumps(row["subtasks"], ensure_ascii=False)
             writer.writerow(row)
-    return StreamingResponse(
-        iter([output.getvalue()]),
-        media_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f"attachment; filename=MyTasks-export-{current_user.id}.csv"
-        },
-    )
+    return output.getvalue()
 
 
 @router.get("/stats")
