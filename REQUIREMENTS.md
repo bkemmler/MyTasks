@@ -63,10 +63,12 @@ Phase 4 (0.12.0): Serverseite in `tests/test_ui_categories.py` getestet; Browser
 
 ## Einstellungen
 
-- ⬜ R60 Profil: Anzeigename, E-Mail, Zeitzone, tägliche Zusammenfassung mit Uhrzeit.
-- ⬜ R61 Eigenes Passwort ändern.
-- ⬜ R62 LLM-Konfiguration: URL, Modell (Auswahl oder Freitext), testen, speichern, löschen.
-- ⬜ R63 Mail-Konfiguration: SMTP-Daten, Passwort als Secret, testen, speichern, löschen.
+Phase 5 (0.13.0): Serverseite in `tests/test_ui_settings.py` getestet (Ollama und SMTP gemockt); Browser-Klicktest und echter Mail-/Ollama-Test offen.
+
+- 🔧 R60 Profil: Anzeigename, E-Mail, Zeitzone, tägliche Zusammenfassung mit Uhrzeit. *(Speichern, E-Mail leeren, ungültige E-Mail/Zeitzone/Uhrzeit abgelehnt, deaktivierter Nutzer getestet)*
+- 🔧 R61 Eigenes Passwort ändern. *(Abweichende Wiederholung, zu kurz, falsches altes Passwort zählt zur Sperre, Erfolg mit Audit getestet)*
+- 🔧 R62 LLM-Konfiguration: URL, Modell (Auswahl oder Freitext), testen, speichern, löschen. *(Ungültige URL, Test fehlgeschlagen/erfolgreich, aktiv/inaktiv speichern, löschen getestet)*
+- 🔧 R63 Mail-Konfiguration: SMTP-Daten, Passwort als Secret, testen, speichern, löschen. *(Ungültige Absenderadresse/Port, leeres Passwort behält das gespeicherte, Test-Email, löschen, Passwort nicht im State getestet)*
 
 ## Admin
 

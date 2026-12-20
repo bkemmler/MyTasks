@@ -142,7 +142,78 @@
             { "type": "text", "text": "@categories.legend", "style": "muted" }
           ] },
           { "type": "tab", "title": "@nav.reports", "children": [] },
-          { "type": "tab", "title": "@nav.settings", "children": [] },
+          { "type": "tab", "title": "@nav.settings", "children": [
+            { "type": "column", "title": "@settings.profile", "gap": "s", "children": [
+              { "type": "text", "text": "@settings.logged_in_as", "style": "muted" },
+              { "type": "grid", "columns": 2, "gap": "s", "children": [
+                { "type": "input", "id": "s_name", "label": "@settings.display_name", "value": "{me.s.p.name}",
+                  "placeholder": "@settings.optional", "max_length": 255 },
+                { "type": "input", "id": "s_email", "label": "@settings.email", "value": "{me.s.p.email}",
+                  "placeholder": "ich@example.de", "max_length": 255,
+                  "pattern": "[^@\\s]+@[^@\\s]+\\.[^@\\s]+", "message": "@settings.email_invalid" },
+                { "type": "select", "id": "s_tz", "label": "@settings.timezone", "value": "{me.s.p.tz}", "options": "{me.s.p.tzs}" }
+              ] },
+              { "type": "row", "gap": "s", "align": "end", "children": [
+                { "type": "checkbox", "label": "@settings.summary", "value": "{me.s.p.summary}" },
+                { "type": "input", "id": "s_time", "kind": "time", "label": "@settings.time", "value": "{me.s.p.time}",
+                  "enabled": "{me.s.p.summary}" }
+              ] },
+              { "type": "row", "gap": "s", "children": [
+                { "type": "button", "text": "@btn.save", "variant": "primary", "on_click": "settings.profile_save" },
+                { "type": "button", "text": "@settings.pw_change", "on_click": "settings.pw_open" }
+              ] }
+            ] },
+            { "type": "column", "title": "@settings.llm", "gap": "s", "children": [
+              { "type": "text", "text": "@settings.llm_active", "visible": "{me.s.l.enabled}" },
+              { "type": "text", "text": "@settings.llm_inactive", "style": "muted", "visible": "{!me.s.l.enabled}" },
+              { "type": "text", "text": "@settings.llm_hint", "style": "muted" },
+              { "type": "grid", "columns": 2, "gap": "s", "children": [
+                { "type": "input", "id": "s_llm_url", "label": "@settings.ollama_url", "value": "{me.s.l.url}",
+                  "placeholder": "http://192.168.100.91:11434", "max_length": 255 },
+                { "type": "select", "id": "s_llm_model", "label": "@settings.model", "value": "{me.s.l.model}",
+                  "options": "{me.s.l.models}", "visible": "{me.s.l.has_models}" },
+                { "type": "input", "id": "s_llm_model_text", "label": "@settings.model", "value": "{me.s.l.model}",
+                  "placeholder": "@settings.model_free", "max_length": 255, "visible": "{!me.s.l.has_models}" }
+              ] },
+              { "type": "row", "gap": "s", "children": [
+                { "type": "button", "text": "@settings.test_models", "on_click": "settings.llm_test" },
+                { "type": "button", "text": "@btn.save", "variant": "primary", "on_click": "settings.llm_save" },
+                { "type": "button", "text": "@settings.delete", "variant": "danger", "on_click": "settings.llm_delete_ask",
+                  "visible": "{me.s.l.has_cfg}" }
+              ] }
+            ] },
+            { "type": "column", "title": "@settings.mail", "gap": "s", "children": [
+              { "type": "text", "text": "@settings.mail_configured", "visible": "{me.s.m.has_cfg}" },
+              { "type": "text", "text": "@settings.mail_not_configured", "style": "muted", "visible": "{!me.s.m.has_cfg}" },
+              { "type": "text", "text": "@settings.mail_hint", "style": "muted" },
+              { "type": "grid", "columns": 2, "gap": "s", "children": [
+                { "type": "input", "id": "s_m_host", "label": "@settings.smtp_host", "value": "{me.s.m.host}",
+                  "placeholder": "mail.example.de", "max_length": 255 },
+                { "type": "input", "id": "s_m_port", "kind": "number", "label": "@settings.port", "value": "{me.s.m.port}" },
+                { "type": "select", "id": "s_m_sec", "label": "@settings.security", "value": "{me.s.m.sec}", "options": [
+                  { "value": "starttls", "label": "@settings.sec_starttls" },
+                  { "value": "ssl", "label": "@settings.sec_ssl" },
+                  { "value": "none", "label": "@settings.sec_none" }
+                ] },
+                { "type": "input", "id": "s_m_user", "label": "@settings.smtp_user", "value": "{me.s.m.user}",
+                  "placeholder": "@settings.optional", "max_length": 255 },
+                { "type": "input", "id": "m_pw", "kind": "password", "secret": true, "label": "@settings.smtp_password",
+                  "placeholder": "@settings.password_keep", "max_length": 255 },
+                { "type": "text", "text": "@settings.password_stored", "style": "muted", "visible": "{me.s.m.has_pw}" },
+                { "type": "input", "id": "s_m_from", "label": "@settings.from_address", "value": "{me.s.m.from_addr}",
+                  "placeholder": "ich@example.de", "max_length": 255,
+                  "pattern": "[^@\\s]+@[^@\\s]+\\.[^@\\s]+", "message": "@settings.email_invalid" },
+                { "type": "input", "id": "s_m_from_name", "label": "@settings.from_name", "value": "{me.s.m.from_name}",
+                  "placeholder": "@settings.optional", "max_length": 255 }
+              ] },
+              { "type": "row", "gap": "s", "children": [
+                { "type": "button", "text": "@btn.save", "variant": "primary", "on_click": "settings.mail_save" },
+                { "type": "button", "text": "@settings.test_send", "on_click": "settings.mail_test", "enabled": "{me.s.m.has_cfg}" },
+                { "type": "button", "text": "@settings.delete", "variant": "danger", "on_click": "settings.mail_delete_ask",
+                  "visible": "{me.s.m.has_cfg}" }
+              ] }
+            ] }
+          ] },
           { "type": "tab", "title": "@nav.admin", "visible": { "path": "me.role", "eq": "admin" }, "children": [] }
         ]
       },
@@ -236,6 +307,39 @@
           { "type": "row", "gap": "s", "children": [
             { "type": "button", "text": "@categories.delete", "variant": "danger", "on_click": "cat.delete" },
             { "type": "button", "text": "@btn.cancel", "on_click": "cat.delete_cancel", "default": true }
+          ] }
+        ]
+      },
+      {
+        "type": "dialog", "id": "pw_dlg", "title": "@settings.pw_change", "open": "{me.s.pw_open}",
+        "children": [
+          { "type": "input", "id": "pw_old", "kind": "password", "secret": true, "label": "@settings.pw_old" },
+          { "type": "input", "id": "pw_new", "kind": "password", "secret": true, "label": "@settings.pw_new" },
+          { "type": "input", "id": "pw_new2", "kind": "password", "secret": true, "label": "@settings.pw_new2" },
+          { "type": "text", "text": "@settings.pw_hint", "style": "muted" },
+          { "type": "row", "gap": "s", "children": [
+            { "type": "button", "text": "@btn.save", "variant": "primary", "default": true, "on_click": "settings.pw_save" },
+            { "type": "button", "text": "@btn.cancel", "on_click": "settings.pw_cancel" }
+          ] }
+        ]
+      },
+      {
+        "type": "dialog", "id": "llm_del_dlg", "title": "@settings.delete", "open": "{me.s.l.del_open}",
+        "children": [
+          { "type": "text", "text": "@settings.llm_delete_confirm" },
+          { "type": "row", "gap": "s", "children": [
+            { "type": "button", "text": "@settings.delete", "variant": "danger", "on_click": "settings.llm_delete" },
+            { "type": "button", "text": "@btn.cancel", "on_click": "settings.llm_delete_cancel", "default": true }
+          ] }
+        ]
+      },
+      {
+        "type": "dialog", "id": "mail_del_dlg", "title": "@settings.delete", "open": "{me.s.m.del_open}",
+        "children": [
+          { "type": "text", "text": "@settings.mail_delete_confirm" },
+          { "type": "row", "gap": "s", "children": [
+            { "type": "button", "text": "@settings.delete", "variant": "danger", "on_click": "settings.mail_delete" },
+            { "type": "button", "text": "@btn.cancel", "on_click": "settings.mail_delete_cancel", "default": true }
           ] }
         ]
       }

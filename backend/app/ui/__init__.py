@@ -38,9 +38,9 @@ _follow = None  # concurrent Future of tasks.follow_worker()
 _lang_applied: set[str] = set()
 
 
-def run(coro):
+def run(coro, timeout: float = 30):
     """Run a database coroutine on the FastAPI loop from a uikit thread and return its result."""
-    return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout=30)
+    return asyncio.run_coroutine_threadsafe(coro, _loop).result(timeout=timeout)
 
 
 async def _find(db, name: str) -> User | None:
@@ -117,6 +117,7 @@ def _register() -> None:
         ui.set("me.role", "admin" if user.is_admin else "user")
         tasks.on_connect(user)
         categories.on_connect(user)
+        settings_tab.on_connect(user)
         if user.username.lower() not in _lang_applied:  # once per login name, set_lang resends the init
             _lang_applied.add(user.username.lower())
             ui.set_lang(normalize_locale(user.locale))
@@ -129,6 +130,7 @@ def _register() -> None:
 
     tasks.register()
     categories.register()
+    settings_tab.register()
 
 
 def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
@@ -140,6 +142,7 @@ def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
     state = copy.deepcopy(STATE)
     state["me"].update(copy.deepcopy(tasks.DEFAULTS))
     state["me"]["c"] = copy.deepcopy(categories.DEFAULTS)
+    state["me"]["s"] = copy.deepcopy(settings_tab.DEFAULTS)
     ui = App(TEMPLATE, state=state, host=host, port=port, users=lambda n, p: run(_check(n, p)))
     _register()
     ui.start()
@@ -156,4 +159,4 @@ def stop() -> None:
         ui = None
 
 
-from app.ui import categories, tasks  # noqa: E402  (they import this module, so they come last)
+from app.ui import categories, settings_tab, tasks  # noqa: E402  (they import this module: last)
