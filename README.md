@@ -2,8 +2,9 @@
 
 Self-hosted task application (FastAPI + SQLite + React) that turns free-form text into structured tasks — primarily via local rule-based extraction, with an optional Ollama model as fallback.
 
-**Version:** 0.11.0 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
+**Version:** 0.11.1 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
 
+Changelog 0.11.1: install fix — depend on `sqlalchemy[asyncio]` so pip installs `greenlet`; SQLAlchemy 2.1 no longer pulls it in and the API failed to start on fresh installs.
 Changelog 0.11.0: uikit web UI phase 3 — task detail dialog (double-click, Enter, Alt+D or context menu): title, due date with +1/+2/+3 days and clear, original due date, recurrence, category, status, priority, waiting for, description, notes, subtasks, raw text. Save writes only the fields changed in the dialog; setting the status to done creates the next recurrence instance.
 Changelog 0.10.0: uikit web UI phase 2 — capture (field, Ctrl+Enter, Ctrl+K dialog) and task list (view tabs, filters, paged table, complete with undo, priority, review, reparse, delete, live update from the worker).
 Changelog 0.9.0: new web UI on uikit, phase 1 (login against the user table, admin role, language per user) on port 5001, in parallel to the React UI on 5000.
