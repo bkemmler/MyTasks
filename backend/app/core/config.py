@@ -22,9 +22,10 @@ class Settings(BaseSettings):
     min_android_version: str = "0.0.0"
 
     database_url: str = f"sqlite+aiosqlite:///{Path.cwd() / 'var' / 'tasks.db'}"
-    bind_host: str = "0.0.0.0"
+    bind_host: str = "127.0.0.1"  # /api/v1 is internal since 1.0.0; the web UI is on ui_port
     bind_port: int = 5000
-    ui_enabled: bool = True  # uikit web UI (app/ui), same host as bind_host
+    ui_enabled: bool = True  # uikit web UI (app/ui)
+    ui_host: str = "0.0.0.0"
     ui_port: int = 5001
     log_level: str = "INFO"
     secret_key: str = "change-me-in-production-use-env-or-file"

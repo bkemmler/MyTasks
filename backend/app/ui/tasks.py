@@ -53,7 +53,7 @@ def _now(tz: str) -> datetime:
 
 
 def _in_view(t, view: str, now: datetime, undated: bool) -> bool:
-    """Same rules as frontend/src/pages/Tasks.tsx."""
+    """Same rules as the former React UI (frontend/src/pages/Tasks.tsx, removed in 1.0.0)."""
     due, start = t.due_at, t.start_at
     if undated and not due and not start:
         return True

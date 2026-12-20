@@ -15,10 +15,6 @@ var/
 *.db-wal
 *.db-shm
 
-# Node
-node_modules/
-frontend/tsconfig.tsbuildinfo
-
 # IDE
 .vscode/
 .idea/
@@ -30,9 +26,6 @@ frontend/tsconfig.tsbuildinfo
 # Eval-Results
 backend/eval-*.json
 backend/test_phase4_smoke.py
-
-# Build-Output (wird bei Installation neu gebaut)
-backend/static/assets/
 
 # OS
 .DS_Store

@@ -1,6 +1,6 @@
-"""Web UI on uikit; replaces frontend/ phase by phase (REQUIREMENTS.md R1-R9e).
+"""Web UI on uikit; the only web UI since 1.0.0 (REQUIREMENTS.md R1-R9e).
 
-Runs in the FastAPI process on settings.ui_port. uikit calls handlers in threads, the database
+Runs in the FastAPI process on settings.ui_host:ui_port. uikit calls handlers in threads, the database
 is async: run() hands a coroutine to the FastAPI event loop and waits for its result.
 Every handler goes through handler(), which refuses inactive users and non-admins (R5, R6):
 uikit keeps a login alive after its user was deactivated.
@@ -145,7 +145,7 @@ def _register() -> None:
     admin.register()
 
 
-def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
+def start(loop: asyncio.AbstractEventLoop, host: str = settings.ui_host,
           port: int = settings.ui_port) -> App:
     """Build the UI and start listening; loop is the running FastAPI event loop."""
     global ui, _loop, _follow

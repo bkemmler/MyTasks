@@ -1,9 +1,10 @@
 # MyTasks — LLM-powered task management
 
-Self-hosted task application (FastAPI + SQLite + React) that turns free-form text into structured tasks — primarily via local rule-based extraction, with an optional Ollama model as fallback.
+Self-hosted task application (FastAPI + SQLite + [uikit](https://github.com/bkemmler/uikit) web UI) that turns free-form text into structured tasks — primarily via local rule-based extraction, with an optional Ollama model as fallback.
 
-**Version:** 0.15.0 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
+**Version:** 1.0.0 (Server) · Android-App 1.3.0 (separates Release, siehe unten)
 
+Changelog 1.0.0: switch to the uikit web UI. The React UI and Node.js/npm are gone; the web UI runs on port 5001 and `/api/v1` on port 5000 now listens on `127.0.0.1` only. `update.sh` moves existing installs over (tasks.env, systemd unit, removes `/opt/tasks/static`). **Point the Pangolin resource to port 5001 with WebSocket support.** Android app 1.3.0 supports Pangolin SSO only.
 Changelog 0.15.0: uikit web UI phase 7 — admin tab: create users, toggle admin and active, deactivate or delete, reset password; system info (status, version, uptime, Ollama check); test email, send daily summary now, summary preview. Resetting a password via the API is now written to the audit log.
 Changelog 0.14.0: uikit web UI phase 6 — reports tab: key figure tiles (overdue turns red above 0), open/done list with search, status and period filter, CSV and JSON export as download.
 Changelog 0.13.0: uikit web UI phase 5 — settings tab: profile (display name, email, time zone, daily summary time), change own password, LLM configuration (test and load models, save, delete) and mail configuration (SMTP data, password as secret field, test email, delete).
@@ -16,7 +17,7 @@ Changelog 0.9.0: new web UI on uikit, phase 1 (login against the user table, adm
 ## Requirements
 
 - Debian 13 LXC or VM (2 vCPU, 2 GB RAM, 16 GB disk)
-- Python 3.13, Node.js 20
+- Python 3.13
 - Ollama (optional — without it, local extraction keeps working)
 - Root privileges for installation
 
@@ -36,10 +37,10 @@ sudo ./install.sh --install-ollama
 sudo ./install.sh
 
 # 3. Open in browser
-# http://<server-ip>:5000/
+# http://<server-ip>:5001/
 ```
 
-The installer creates an admin user interactively.
+The installer creates an admin user interactively. Behind Pangolin, point the resource to port 5001 and make sure WebSockets are passed through; the API on port 5000 is reachable from the server itself only.
 
 ## Update
 
@@ -48,7 +49,7 @@ cd MyTasks
 sudo ./update.sh
 ```
 
-Syncs the complete code state (all changes since the last update in one run), rebuilds the frontend, runs DB migrations, creates a database backup beforehand and restarts the services. The version number is maintained via Git; optionally increment with `--bump patch|minor|major`.
+Syncs the complete code state including the web UI (all changes since the last update in one run), runs DB migrations, creates a database backup beforehand and restarts the services. The version number is maintained via Git; optionally increment with `--bump patch|minor|major`.
 
 ## Configuration
 
@@ -56,14 +57,17 @@ All settings live in `/etc/tasks/tasks.env`:
 
 | Variable | Description |
 |----------|-------------|
-| `TASKS_BIND_PORT` | HTTP port (default: `5000`) |
-| `TASKS_UI_PORT` | Port of the new uikit web UI (default: `5001`, same interface as `TASKS_BIND_HOST`) |
-| `TASKS_UI_ENABLED` | `false` switches the new web UI off (default: `true`) |
+| `TASKS_BIND_HOST` | Interface of the REST API `/api/v1` (default: `127.0.0.1`) |
+| `TASKS_BIND_PORT` | Port of the REST API (default: `5000`) |
+| `TASKS_UI_HOST` | Interface of the web UI (default: `0.0.0.0`) |
+| `TASKS_UI_PORT` | Port of the web UI (default: `5001`) |
+| `TASKS_UI_ENABLED` | `false` switches the web UI off (default: `true`) |
 
-### New web UI (uikit, in progress)
+The systemd unit passes `--host 127.0.0.1 --port 5000` to uvicorn; change it there as well if you move the API.
 
-The React UI is being replaced by a [uikit](https://github.com/bkemmler/uikit) UI, phase by phase
-(see `REQUIREMENTS.md`). It runs in the backend process on port 5001, next to the React UI on 5000:
+### Web UI (uikit)
+
+Since 1.0.0 the web UI is built on [uikit](https://github.com/bkemmler/uikit) (see `REQUIREMENTS.md`). It runs in the backend process on port 5001 and talks to the browser over a WebSocket:
 
 - Sign in with your MyTasks user name and password (user names are case-insensitive here). Lockout after failed attempts works as in the API.
 - Language (DE/EN) is taken from and saved to the user profile.
@@ -85,7 +89,7 @@ LLM and email are configured **per user** in the app under **Settings**:
 
 ### Languages
 
-The web UI is available in German and English. By default the browser language is used; a selection made via the DE/EN switch in the header is stored in a cookie. Email summaries follow the user's language choice.
+The web UI is available in German and English. The language is stored in the user profile and switched in the UI. Email summaries follow the user's language choice.
 
 ## Backup & Restore
 
@@ -109,19 +113,21 @@ sudo ./uninstall.sh
 
 ## Android app
 
-A lightweight native WebView wrapper for use behind [Pangolin](https://github.com/fosrl/pangolin) — the web UI, no separate feature set. Two login modes: **Access-Token** (e.g. from a Pangolin share link, sent as `P-Access-Token-Id` / `P-Access-Token` request headers) or **Pangolin-SSO** (one-time login in the app window, session via cookie). Tokens are stored in EncryptedSharedPreferences, HTTPS-only, `allowBackup=false`.
+A lightweight native WebView wrapper for use behind [Pangolin](https://github.com/fosrl/pangolin) — the web UI, no separate feature set. Login via **Pangolin SSO** only (one-time login in the app window, session via cookie); the access-token mode was dropped in 1.3.0 because the uikit WebSocket cannot carry custom headers from the WebView. The server URL is stored in EncryptedSharedPreferences, HTTPS-only, `allowBackup=false`.
 
-- Current version: **1.2.0** (`versionCode 4`, minSdk 26 / Android 8.0+)
-- Download the signed debug APK from [GitHub Releases](https://github.com/bkemmler/MyTasks/releases) (`MyTasks-1.2.0-debug.apk`), uninstall any previous build first if the signature changed, then enter server URL + credentials in the config screen
-- Details (auth modes, security, build in Android Studio): [`android/README.md`](android/README.md)
+- Current version: **1.3.0** (`versionCode 10`, minSdk 26 / Android 8.0+), needs server 1.0.0 behind Pangolin on port 5001
+- Download the signed debug APK from [GitHub Releases](https://github.com/bkemmler/MyTasks/releases), uninstall any previous build first if the signature changed, then enter the server URL in the config screen
+- Details (security, build in Android Studio): [`android/README.md`](android/README.md)
 
 ## Architecture
 
 ```
-Browser / Android WebView → http://server:5000/ (or via Pangolin)
-         ├── FastAPI REST API (/api/v1/)
-         ├── React SPA + PWA (static files)
-         └── SSE (/api/v1/events) — real-time updates
+Browser / Android WebView → Pangolin (HTTPS) → http://server:5001/
+         └── uikit web UI (WebSocket), same process as the API
+
+Local only → http://127.0.0.1:5000/
+         ├── FastAPI REST API (/api/v1/), health
+         └── SSE (/api/v1/events)
 
 Task pipeline → Local extraction (rule-based, ~1 ms)
               → Ollama HTTP as fallback when confidence is low (optional)

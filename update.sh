@@ -3,11 +3,11 @@ set -euo pipefail
 
 # ──────────────────────────────────────────────────────────────────────
 # MyTasks — Update
-# Aktualisiert Backend-Code, baut Frontend neu, führt Migrationen aus,
-# startet Dienste neu. Konfiguration und Datenbank bleiben unberührt.
+# Aktualisiert Backend-Code (inkl. Web-UI), führt Migrationen aus,
+# startet Dienste neu. Datenbank bleibt unberührt; seit 1.0.0 wird die
+# API (Port 5000) auf 127.0.0.1 umgestellt, die Web-UI läuft auf 5001.
 #
 # Aufruf:  sudo ./update.sh
-#          sudo ./update.sh --skip-frontend
 #          sudo ./update.sh --skip-migrations
 #          sudo ./update.sh --bump patch   (Version +1, sonst kein Bump)
 # ──────────────────────────────────────────────────────────────────────
@@ -15,7 +15,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$SCRIPT_DIR"
 BACKEND_DIR="$PROJECT_ROOT/backend"
-FRONTEND_DIR="$PROJECT_ROOT/frontend"
 
 APP_DIR="/opt/tasks"
 DATA_DIR="/var/lib/tasks"
@@ -24,7 +23,6 @@ SERVICE_USER="tasks"
 SERVICE_GROUP="tasks"
 
 DRY_RUN=false
-SKIP_FRONTEND=false
 SKIP_MIGRATIONS=false
 BUMP="none"
 
@@ -32,7 +30,6 @@ usage() {
     cat <<EOF
 Usage: $0 [optionen]
   --dry-run          Zeigt an, was passieren würde, ohne Änderungen
-  --skip-frontend    Frontend-Build überspringen
   --skip-migrations  DB-Migrationen überspringen
   --bump LEVEL       Versions-Schritt: patch, minor, major (Default: kein Bump)
   -h, --help         Diese Hilfe
@@ -43,7 +40,7 @@ EOF
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dry-run)         DRY_RUN=true; shift ;;
-        --skip-frontend)   SKIP_FRONTEND=true; shift ;;
+        --skip-frontend)   echo "Hinweis: --skip-frontend ist seit 1.0.0 ohne Wirkung (kein Frontend-Build mehr)"; shift ;;
         --skip-migrations) SKIP_MIGRATIONS=true; shift ;;
         --bump)            BUMP="$2"; shift 2 ;;
         -h|--help)         usage ;;
@@ -192,17 +189,28 @@ log "» Heuristische Bug-Fixes prüfen..."
 if [[ "$DRY_RUN" == "true" ]]; then
     log "  [DRY-RUN] Bug-Fixes würden geprüft"
 else
-    # Fix 1: BIND_HOST auf 0.0.0.0 setzen (war 127.0.0.1 in älteren Installationen)
-    if grep -q "^TASKS_BIND_HOST=127\.0\.0\.1$" "$ETC_DIR/tasks.env" 2>/dev/null; then
-        sed -i 's/^TASKS_BIND_HOST=127\.0\.0\.1$/TASKS_BIND_HOST=0.0.0.0/' "$ETC_DIR/tasks.env"
-        ok "tasks.env: BIND_HOST auf 0.0.0.0 korrigiert"
+    # Fix 1: Seit 1.0.0 ist die API (Port 5000) nur lokal; die Web-UI läuft auf 5001
+    if grep -q "^TASKS_BIND_HOST=0\.0\.0\.0$" "$ETC_DIR/tasks.env" 2>/dev/null; then
+        sed -i 's/^TASKS_BIND_HOST=0\.0\.0\.0$/TASKS_BIND_HOST=127.0.0.1/' "$ETC_DIR/tasks.env"
+        ok "tasks.env: BIND_HOST auf 127.0.0.1 umgestellt"
     fi
 
-    # Fix 2: systemd-Unit --host 0.0.0.0 (war 127.0.0.1 in älteren Installationen)
-    if grep -q -- "--host 127\.0\.0\.1" /etc/systemd/system/tasks-api.service 2>/dev/null; then
-        sed -i 's/--host 127\.0\.0\.1/--host 0.0.0.0/' /etc/systemd/system/tasks-api.service
+    # Fix 2: systemd-Unit ebenso auf --host 127.0.0.1
+    if grep -q -- "--host 0\.0\.0\.0" /etc/systemd/system/tasks-api.service 2>/dev/null; then
+        sed -i 's/--host 0\.0\.0\.0/--host 127.0.0.1/' /etc/systemd/system/tasks-api.service
         systemctl daemon-reload
-        ok "systemd: tasks-api.service --host auf 0.0.0.0 korrigiert"
+        ok "systemd: tasks-api.service --host auf 127.0.0.1 umgestellt"
+    fi
+
+    # Fix 2b: Alte React-Auslieferung entfernen (seit 1.0.0 ungenutzt)
+    if [[ -d "$APP_DIR/static" ]]; then
+        rm -rf "$APP_DIR/static"
+        ok "Alte React-UI ($APP_DIR/static) entfernt"
+    fi
+
+    # Fix 2c: Nginx muss auf die Web-UI (5001, WebSocket) zeigen, nicht mehr auf die API
+    if grep -q '127.0.0.1:5000' /etc/nginx/sites-available/kapture 2>/dev/null; then
+        warn "Nginx zeigt noch auf :5000. Auf 127.0.0.1:5001 umstellen und WebSocket-Header ergänzen (siehe install.sh, Abschnitt 15)."
     fi
 
     # Fix 3: Fehlende Pflicht-Dependencies (dateparser, sse-starlette)
@@ -225,37 +233,6 @@ else
     # Fix 5: /opt/tasks Berechtigungen
     if [[ -d "$APP_DIR" ]]; then
         chown -R "$SERVICE_USER":"$SERVICE_GROUP" "$APP_DIR"
-    fi
-fi
-
-# ── 4. Frontend bauen ───────────────────────────────────────────────
-if [[ "$SKIP_FRONTEND" == "true" ]]; then
-    log "» Frontend-Build übersprungen"
-else
-    log "» Frontend bauen..."
-    if [[ "$DRY_RUN" == "true" ]]; then
-        log "  [DRY-RUN] npm run build in $FRONTEND_DIR, kopiere Output nach $APP_DIR/static/"
-    else
-        if [[ ! -d "$FRONTEND_DIR" ]] || [[ ! -f "$FRONTEND_DIR/package.json" ]]; then
-            warn "Frontend-Code fehlt in $FRONTEND_DIR — überspringe Build"
-            warn "  Stelle sicher, dass ~/tasky/frontend/ auf dem LXC vorhanden ist."
-        else
-            log "  npm install in $FRONTEND_DIR..."
-            (cd "$FRONTEND_DIR" && npm install --no-audit --no-fund -q 2>&1 | tail -3) || warn "npm install fehlgeschlagen — überspringe Build"
-            log "  npm run build..."
-            (cd "$FRONTEND_DIR" && npm run build 2>&1 | tail -5) || warn "npm run build fehlgeschlagen — überspringe Build"
-
-            # Vite-Output landet in $BACKEND_DIR/static (per vite.config.ts).
-            # Nach /opt/tasks/static/ kopieren.
-            if [[ -d "$BACKEND_DIR/static" ]] && [[ -f "$BACKEND_DIR/static/index.html" ]]; then
-                mkdir -p "$APP_DIR/static"
-                rsync -a --delete "$BACKEND_DIR/static/" "$APP_DIR/static/"
-                chown -R "$SERVICE_USER":"$SERVICE_GROUP" "$APP_DIR/static"
-                ok "Frontend-Build nach $APP_DIR/static/ kopiert"
-            else
-                warn "Kein Frontend-Build gefunden in $BACKEND_DIR/static/"
-            fi
-        fi
     fi
 fi
 
@@ -305,6 +282,14 @@ if [[ "$DRY_RUN" != "true" ]]; then
     else
         fail "API antwortet NICHT — Logs: journalctl -u tasks-api -n 30"
     fi
+    # Die Web-UI antwortet auf / mit einer Weiterleitung zur Anmeldung
+    UI_CODE=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5001/ 2>/dev/null || true)
+    if [[ "$UI_CODE" =~ ^(200|30[0-9])$ ]]; then
+        ok "Web-UI antwortet auf :5001 (HTTP $UI_CODE)"
+    else
+        fail "Web-UI antwortet NICHT auf :5001 (HTTP ${UI_CODE:-keine Antwort}) — Logs: journalctl -u tasks-api -n 30"
+    fi
+    log "Pangolin-Ressource muss auf Port 5001 zeigen (WebSocket an); :5000 ist nur noch lokal."
 fi
 
 log "=== Update abgeschlossen ==="

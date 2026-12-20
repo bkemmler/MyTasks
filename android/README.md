@@ -1,55 +1,29 @@
 # MyTasks Android-App
 
-**Version:** 1.2.5 (`versionCode 9`) — [GitHub Releases](https://github.com/bkemmler/MyTasks/releases)
+**Version:** 1.3.0 (`versionCode 10`) — [GitHub Releases](https://github.com/bkemmler/MyTasks/releases)
 
-Schlanke WebView-App für MyTasks hinter [Pangolin](https://github.com/fosrl/pangolin) mit zwei Anmeldemodi: Access-Token oder Pangolin-SSO.
+Schlanke WebView-App für MyTasks hinter [Pangolin](https://github.com/fosrl/pangolin) mit Pangolin-SSO.
 
-## Anmeldemodi
+Changelog 1.3.0: nur noch Pangolin-SSO. Der Access-Token-Modus (Header-Injektion, `inject.js`) ist entfallen, weil die neue Oberfläche (uikit, Server 1.0.0) über eine WebSocket läuft, deren Handshake das WebView nicht mit eigenen Headern versehen kann. Gespeicherte Tokens werden beim ersten Start gelöscht; die gespeicherte Server-URL bleibt.
 
-| Modus | Für wen | Wie |
-|---|---|---|
-| **Access-Token** (Share-Link) | Token aus Pangolin (Resource → Share Links / Access Tokens) | App sendet bei **jedem** Request die Header `P-Access-Token-Id` / `P-Access-Token` |
-| **Pangolin-SSO** | Pangolin-Benutzerkonto | Einmaliges Login auf der Pangolin-Seite direkt im App-Fenster, Sitzung bleibt per Cookie |
+## Funktionsweise
 
-## Funktionsweise (Token-Modus)
-
-Die App lädt die MyTasks-Weboberfläche in einem WebView und sendet bei **jedem** Request die Pangolin-Header:
-
-```
-P-Access-Token-Id: <deine Token-Id>
-P-Access-Token: <dein Token>
-```
-
-Drei Injektions-Schichten stellen das sicher:
-
-| Schicht | Abgedeckt | Mechanismus |
-|---|---|---|
-| 1. Navigation | Hauptseite | `WebView.loadUrl(url, headers)` |
-| 2. GET-Assets (JS/CSS/Bilder) | statische Dateien | `shouldInterceptRequest` → OkHttp mit Headern |
-| 3. API-Calls (`fetch`/XHR/SSE) | POST/PATCH/DELETE + Events der SPA | injiziertes JavaScript patcht `fetch` + `XMLHttpRequest` + `EventSource` |
-
-Im **SSO-Modus** entfallen alle drei Schichten: Das WebView lädt plain, Pangolin leitet ggf. zur Anmeldung um (bleibt im App-Fenster, auch bei fremdem Auth-Host), danach läuft die Sitzung über Cookies. `inject.js` deaktiviert sich selbst (leerer Host → Early-Return, nativer `fetch`/`EventSource` mit Cookies).
+Die App lädt die MyTasks-Oberfläche plain in einem WebView. Pangolin leitet ggf. zur Anmeldung um (bleibt im App-Fenster, auch bei fremdem Auth-Host); danach läuft die Sitzung über Cookies. Anschließend meldest du dich auf der MyTasks-Anmeldeseite mit deinem MyTasks-Konto an. Die Oberfläche nutzt eine WebSocket auf derselben Adresse; Pangolin muss sie durchreichen.
 
 **Sicherheit:**
-- Tokens/Modus liegen in **EncryptedSharedPreferences** (AES256-GCM, Hardware-Masterkey)
-- `allowBackup=false` — keine Tokens über Device-Backups
-- Token-Modus: Header werden **ausschließlich an den konfigurierten Host** gesendet (Host-Allowlist), externe Links öffnen den Systembrowser
-- SSO-Modus: keine Geheimnisse in der App, nur die Pangolin-Session-Cookies im WebView
+- Die Server-URL liegt in **EncryptedSharedPreferences** (AES256-GCM, Hardware-Masterkey)
+- `allowBackup=false` — keine Daten über Device-Backups
+- Keine Geheimnisse in der App, nur die Session-Cookies im WebView
 - Nur HTTPS (`usesCleartextTraffic=false`, Network-Security-Config)
-- Tokens erscheinen nie in URLs oder Logs
 
 ## Konfiguration
 
 1. App starten → beim ersten Start öffnet sich der Konfigurationsscreen
-2. Modus wählen und eintragen:
-   - **Access-Token**: Server-URL + **P-Access-Token-Id** und **P-Access-Token** aus Pangolin
-   - **Pangolin-SSO**: nur Server-URL — das Login erfolgt nach dem Speichern im App-Fenster
-3. „Verbinden & speichern" — die App macht einen Test-Request:
-   - ✅ Erfolg → Hauptansicht
-   - **Access-Token**: ❌ HTTP 401/403 → „Token abgelehnt", Zugangsdaten prüfen
-   - **Pangolin-SSO**: Der Test prüft nur die Erreichbarkeit — ein 401 („noch nicht angemeldet") ist normal. Nach dem Speichern erscheint die Pangolin-Anmeldung (Benutzer, Kennwort, MFA) direkt im App-Fenster. Nur bei Netzwerk-/TLS-Fehlern wird blockiert.
+2. Server-URL der Pangolin-Ressource eintragen (zeigt auf Port 5001 des MyTasks-Servers)
+3. „Verbinden & speichern" — die App prüft nur die Erreichbarkeit. Ein 401 („noch nicht angemeldet") ist normal; nur bei Netzwerk-/TLS-Fehlern wird blockiert.
+4. Pangolin-Anmeldung (Benutzer, Kennwort, MFA) im App-Fenster, danach MyTasks-Anmeldung
 
-Tokens laufen ab? Die App erkennt das **automatisch** — sowohl beim Laden (HTTP 401/403 der Hauptseite) als auch mitten in der Sitzung (API-Calls der Weboberfläche werden über eine JS-Bridge überwacht). Es erscheint sofort das Token-Fenster; über ⚙ oben rechts kommst du jederzeit in die Konfiguration. Dort genügt es, nur das neue Token einzutragen — Server-URL und Token-Id bleiben erhalten, wenn die Felder leer bleiben. Im SSO-Modus genügt „Erneut versuchen" für eine frische Anmeldung.
+Sitzung abgelaufen? „Erneut versuchen" startet eine frische Anmeldung; über ⚙ oben rechts kommst du jederzeit in die Konfiguration.
 
 ## Build (Android Studio)
 
@@ -70,16 +44,15 @@ android/
 │   ├── build.gradle.kts              minSdk 26, targetSdk 35
 │   └── src/main/
 │       ├── AndroidManifest.xml       INTERNET-Permission, HTTPS-only
-│       ├── assets/inject.js          fetch/XHR/SSE-Header-Patch (Schicht 3)
 │       └── java/de/mytasks/app/
-│           ├── MainActivity.kt       WebView + Token/SSO-Modi + 401-Handling
-│           ├── SettingsActivity.kt   Modus-Auswahl + Verbindungstest
-│           └── ConfigStore.kt        authMode + EncryptedSharedPreferences
+│           ├── MainActivity.kt       WebView + 401-Handling
+│           ├── SettingsActivity.kt   Server-URL + Verbindungstest
+│           └── ConfigStore.kt        EncryptedSharedPreferences
 └── gradle/wrapper/
 ```
 
 ## Voraussetzungen
 
 - Android 8.0+ (minSdk 26)
-- MyTasks hinter Pangolin mit aktiviertem Schutz auf der Ressource (Access-Token- *oder* SSO-Auth — je nach gewähltem Anmeldemodus)
+- MyTasks ab Server 1.0.0 hinter Pangolin, Ressource mit SSO-Schutz auf Port 5001, WebSocket-Weiterleitung aktiv
 - Gültiges TLS-Zertifikat (Let's Encrypt o. ä.) — selbstsignierte Zertifikate werden abgelehnt

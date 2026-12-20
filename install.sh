@@ -5,17 +5,15 @@ set -euo pipefail
 # MyTasks — Vollinstallation
 #
 # Installiert auf einem frischen Debian 13 LXC:
-#   - System-Pakete, Python 3.13, Node.js 20
+#   - System-Pakete, Python 3.13
 #   - Ollama + LLM-Modell (optional)
-#   - Backend (FastAPI) + Python-Dependencies
-#   - Frontend (React) + npm-Build → /opt/tasks/static
+#   - Backend (FastAPI /api/v1 auf 127.0.0.1:5000) + Web-UI (uikit, Port 5001)
 #   - systemd-Units (api + worker)
 #   - Systembenutzer 'tasks', Verzeichnisse, Secret Key
 #   - Initiale DB-Migrationen
 #
 # Aufruf:  sudo ./install.sh
-#          sudo ./install.sh --skip-ollama
-#          sudo ./install.sh --with-frontend-dev
+#          sudo ./install.sh --install-ollama
 #
 # Voraussetzung: Root-Rechte (sudo), Debian 13, ca. 5 GB freier Speicher.
 # ──────────────────────────────────────────────────────────────────────
@@ -23,7 +21,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$SCRIPT_DIR"
 BACKEND_DIR="$PROJECT_ROOT/backend"
-FRONTEND_DIR="$PROJECT_ROOT/frontend"
 
 APP_DIR="/opt/tasks"
 DATA_DIR="/var/lib/tasks"
@@ -35,14 +32,12 @@ SERVICE_GROUP="tasks"
 OLLAMA_BASE_URL="http://localhost:11434"
 OLLAMA_MODEL="gemma4:e2b"
 INSTALL_OLLAMA=false
-INSTALL_FRONTEND=true
 FORCE_REBUILD=false
 
 # ── Argumente parsen ──────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --install-ollama)      INSTALL_OLLAMA=true; shift ;;
-        --skip-frontend)       INSTALL_FRONTEND=false; shift ;;
         --ollama-url)          OLLAMA_BASE_URL="$2"; shift 2 ;;
         --ollama-model)        OLLAMA_MODEL="$2"; shift 2 ;;
         --force)               FORCE_REBUILD=true; shift ;;
@@ -52,7 +47,6 @@ MyTasks Installer
 
 Optionen:
   --install-ollama       Ollama lokal installieren (nur wenn kein Remote-Ollama)
-  --skip-frontend        Frontend-Build überspringen (nur Backend)
   --ollama-url URL       Ollama-URL (Default: http://localhost:11434, REQUIRED wenn remote)
   --ollama-model NAME    LLM-Modell (Default: gemma4:e2b)
   --force                Komplett neu installieren
@@ -93,7 +87,6 @@ fi
 log "Bash: $BASH_VERSION"
 log "Projekt-Root: $PROJECT_ROOT"
 log "Backend:      $BACKEND_DIR"
-log "Frontend:     $FRONTEND_DIR"
 
 # ── 1. System-Pakete ───────────────────────────────────────────────────
 hdr "1. System-Pakete installieren"
@@ -120,27 +113,6 @@ if command -v python3.13 &>/dev/null; then
 fi
 PY_VERSION=$($PYTHON_BIN -c "import sys; print(sys.version_info[:2])")
 log "Python: $PY_VERSION"
-
-# ── 2. Node.js 20 ──────────────────────────────────────────────────────
-hdr "2. Node.js 20 LTS installieren"
-
-if command -v node &>/dev/null; then
-    NODE_VERSION=$(node --version | cut -d. -f1 | tr -d 'v')
-    if [[ "$NODE_VERSION" -ge 20 ]]; then
-        ok "Node.js bereits installiert: $(node --version)"
-    else
-        warn "Node.js $(node --version) zu alt, installiere v20"
-        rm -f /etc/apt/sources.list.d/nodesource.list
-        curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null
-        apt-get install -y -qq nodejs
-    fi
-else
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null
-    apt-get install -y -qq nodejs
-    ok "Node.js $(node --version) installiert"
-fi
-
-log "npm: $(npm --version)"
 
 # ── 3. Ollama prüfen ──────────────────────────────────────────────────
 hdr "3. Ollama prüfen"
@@ -191,7 +163,7 @@ else
     ok "Benutzer '$SERVICE_USER' angelegt"
 fi
 
-mkdir -p "$APP_DIR" "$APP_DIR/static"
+mkdir -p "$APP_DIR"
 mkdir -p "$DATA_DIR" "$BACKUP_DIR"
 mkdir -p "$ETC_DIR"
 
@@ -235,42 +207,6 @@ if ! "$APP_DIR/venv/bin/pip" install -e "$APP_DIR" 2>&1 | tail -20; then
 fi
 ok "Backend-Dependencies installiert"
 
-# ── 6. Frontend bauen ────────────────────────────────────────────────
-hdr "6. Frontend bauen"
-
-if [[ "$INSTALL_FRONTEND" == "true" ]]; then
-    if [[ ! -d "$FRONTEND_DIR" ]]; then
-        fail "Frontend-Verzeichnis $FRONTEND_DIR existiert nicht"
-    fi
-
-    log "Kopiere Frontend-Code..."
-    rsync -a --delete "$FRONTEND_DIR/" "$APP_DIR/frontend-build/"
-    rm -rf "$APP_DIR/frontend-build/node_modules" "$APP_DIR/frontend-build/dist"
-
-    log "npm install (kann dauern)..."
-    cd "$APP_DIR/frontend-build"
-    npm install --no-audit --no-fund 2>&1 | tail -3
-    ok "npm install OK"
-
-    log "Vite production build..."
-    npm run build 2>&1 | tail -10
-    ok "Frontend-Build in $APP_DIR/static/"
-
-    # Build-Inputs aufräumen
-    rm -rf "$APP_DIR/frontend-build"
-    cd "$PROJECT_ROOT"
-else
-    log "Frontend-Build übersprungen"
-    # statisches Verzeichnis leer anlegen falls nicht vorhanden
-    mkdir -p "$APP_DIR/static"
-    cat > "$APP_DIR/static/index.html" <<EOF
-<!doctype html><html><head><meta charset="utf-8"><title>MyTasks</title></head>
-<body><h1>MyTasks Backend aktiv</h1>
-<p>Frontend wurde nicht installiert. <code>--skip-frontend</code> wurde gesetzt.</p>
-<p>API: <a href="/api/v1/health">/api/v1/health</a></p></body></html>
-EOF
-fi
-
 # ── 7. Konfiguration ──────────────────────────────────────────────────
 hdr "7. Konfiguration und Secret Key"
 
@@ -297,8 +233,10 @@ except Exception:
 
 cat > "$ETC_DIR/tasks.env" <<EOF
 TASKS_DATABASE_URL=sqlite+aiosqlite:///$DATA_DIR/tasks.db
-TASKS_BIND_HOST=0.0.0.0
+TASKS_BIND_HOST=127.0.0.1
 TASKS_BIND_PORT=5000
+TASKS_UI_HOST=0.0.0.0
+TASKS_UI_PORT=5001
 TASKS_LOG_LEVEL=INFO
 TASKS_SECRET_KEY_FILE=$ETC_DIR/secret.key
 TASKS_APP_VERSION=$APP_VERSION
@@ -326,7 +264,7 @@ Type=exec
 User=$SERVICE_USER
 Group=$SERVICE_GROUP
 WorkingDirectory=$APP_DIR
-ExecStart=$APP_DIR/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 5000 --proxy-headers --no-access-log
+ExecStart=$APP_DIR/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 5000 --proxy-headers --no-access-log
 EnvironmentFile=$ETC_DIR/tasks.env
 Restart=on-failure
 RestartSec=5
@@ -410,6 +348,14 @@ if curl -sf http://localhost:5000/api/v1/health >/dev/null 2>&1; then
     curl -s http://localhost:5000/api/v1/health | python3 -m json.tool | sed 's/^/    /'
 else
     fail "API antwortet nicht. Logs: journalctl -u tasks-api -n 30"
+fi
+
+# Die Web-UI antwortet auf / mit einer Weiterleitung zur Anmeldung
+UI_CODE=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:5001/ 2>/dev/null || true)
+if [[ "$UI_CODE" =~ ^(200|30[0-9])$ ]]; then
+    ok "Web-UI antwortet (HTTP $UI_CODE)"
+else
+    fail "Web-UI antwortet nicht (HTTP ${UI_CODE:-keine Antwort}). Logs: journalctl -u tasks-api -n 30"
 fi
 
 # Prüfe Ollama-Status
@@ -501,7 +447,12 @@ server {
     client_max_body_size 10M;
 
     location / {
-        proxy_pass http://127.0.0.1:5000;
+        proxy_pass http://127.0.0.1:5001;
+        # Die Web-UI läuft über eine WebSocket
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
         proxy_set_header Host \$host;
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -515,6 +466,9 @@ EOF
         ok "Nginx konfiguriert (Port 8080)"
     else
         ok "Nginx-Config existiert bereits"
+        if grep -q '127.0.0.1:5000' /etc/nginx/sites-available/kapture; then
+            warn "Nginx zeigt noch auf :5000 (API, seit 1.0.0 nur lokal). Auf 127.0.0.1:5001 mit WebSocket-Headern umstellen."
+        fi
     fi
 else
     log "Nginx nicht installiert — übersprungen"
@@ -527,10 +481,9 @@ cat <<EOF
 
 MyTasks läuft jetzt.
 
-  Web-UI:        http://<server>:5000/
-  Neue Web-UI:   http://<server>:5001/  (uikit, im Aufbau)
-  API:            http://<server>:5000/api/v1/
-  Health:         http://<server>:5000/api/v1/health
+  Web-UI:         http://<server>:5001/  (Pangolin-Ressource hierhin zeigen lassen, WebSocket an)
+  API:            http://127.0.0.1:5000/api/v1/  (nur lokal)
+  Health:         curl http://127.0.0.1:5000/api/v1/health
   Via Nginx:      http://<server>:8080/
 
   Datenbank:      $DATA_DIR/tasks.db

@@ -6,19 +6,19 @@ Worker und Datenbank bleiben.
 
 ## Rahmen
 
-- ⬜ R1 Die React-Oberfläche wird vollständig durch eine uikit-Oberfläche ersetzt; FastAPI, Worker (LLM, Mail) und DB bleiben.
+- 🔧 R1 Die React-Oberfläche wird vollständig durch eine uikit-Oberfläche ersetzt; FastAPI, Worker (LLM, Mail) und DB bleiben. *(1.0.0: `frontend/` und `backend/static/` entfernt, FastAPI liefert keine Oberfläche mehr; Browser-Klicktests der Phasen 2–7 offen)*
 - 🔧 R2 Die uikit-App läuft im selben Python-Prozess wie das Backend und ruft Repositories/Services direkt auf (kein HTTP-Umweg). *(Phase 1: Start im Lifespan, DB-Brücke `app.ui.run`; Start über uvicorn geprüft)*
 - ✅ R3 Anmeldung über die uikit-Anmeldeseite, geprüft gegen tasky's Nutzer-DB (`users=check`); keine Selbstregistrierung. *(Name ohne Groß/Klein, Sperre/Fehlzähler wie API)*
 - 🔧 R4 Mandantentrennung: Jede Abfrage und jeder Handler arbeitet nur mit Daten von `app.user` (Konzept 5.4). *(`me.`, Sprache, Aufgabenzeilen und Aufgabenaktionen getrennt, getestet; bleibt 🔧 bis alle Phasen drin sind)*
 - ✅ R5 Admin-Rolle über `me.role`; Admin-Handler prüfen die Rolle serverseitig, Ausblenden allein reicht nicht. *(`app.ui.handler(..., admin=True)`)*
 - ✅ R6 Deaktivierte/gelöschte Nutzer werden sofort abgewiesen: jeder Handler prüft „Nutzer aktiv“ (Übergang für G13). *(`app.ui.handler`, auch gesperrte Konten)*
-- ⬜ R7 Android-App nur noch im Pangolin-SSO-Modus; Test hinter Pangolin, dass die uikit-WebSocket durchkommt.
+- 🔧 R7 Android-App nur noch im Pangolin-SSO-Modus; Test hinter Pangolin, dass die uikit-WebSocket durchkommt. *(App 1.3.0: Token-Modus und `inject.js` entfernt, alte Tokens werden gelöscht; Build in Android Studio und Test hinter Pangolin offen)*
 - 🔧 R8 Sprache DE/EN pro Nutzer, dauerhaft in `User.locale`; Ansicht, Filter und Enter-Modus nur im Speicher (`me.`), nach Neustart Standardwerte. *(Sprache getestet; Ansicht/Filter/Erfassungstext in `me.` seit Phase 2)*
-- 🔧 R9 uikit als feste Kopie unter `backend/vendor/uikit/`, Commit-Hash in `UIKIT_VERSION`; kein npm/Node mehr. *(Kopie 0f7bbf4 da, install/update kopieren `vendor/`; npm fällt erst beim Umstieg weg)*
-- ⬜ R9a Übergang: uikit-Oberfläche auf eigenem Port parallel zur React-Oberfläche; erst nach Abnahme zeigt Pangolin auf uikit, dann `frontend/` und npm-Teil aus `install.sh` entfernen.
-- ⬜ R9b `/api/v1` bleibt, lauscht nach dem Umstieg nur auf `127.0.0.1`; FastAPI bleibt Träger von Worker und Health.
+- 🔧 R9 uikit als feste Kopie unter `backend/vendor/uikit/`, Commit-Hash in `UIKIT_VERSION`; kein npm/Node mehr. *(Kopie 0f7bbf4 da, install/update kopieren `vendor/`; seit 1.0.0 kein Node/npm mehr in install/update)*
+- 🔧 R9a Übergang: uikit-Oberfläche auf eigenem Port parallel zur React-Oberfläche; erst nach Abnahme zeigt Pangolin auf uikit, dann `frontend/` und npm-Teil aus `install.sh` entfernen. *(Auf Wunsch ohne Abnahme in 1.0.0 umgeschaltet; Pangolin auf 5001 stellt der Nutzer um)*
+- 🔧 R9b `/api/v1` bleibt, lauscht nach dem Umstieg nur auf `127.0.0.1`; FastAPI bleibt Träger von Worker und Health. *(Default `bind_host` 127.0.0.1, install schreibt es, update stellt tasks.env und Unit um; Smoke: API 200 auf 127.0.0.1:5000, `/` 404)*
 
-- 🔧 R9c uikit lauscht auf Port 5001 (alle Interfaces, einstellbar in `Settings`); nach dem Umstieg zeigt Pangolin auf 5001. *(`TASKS_UI_PORT`, `TASKS_UI_ENABLED`; lokal gestartet, Pangolin offen)*
+- 🔧 R9c uikit lauscht auf Port 5001 (alle Interfaces, einstellbar in `Settings`); nach dem Umstieg zeigt Pangolin auf 5001. *(`TASKS_UI_HOST`, `TASKS_UI_PORT`, `TASKS_UI_ENABLED`; lokal gestartet, Pangolin offen)*
 - 🔧 R9d Oberflächentexte als `@key` in uikit-`de.json`/`en.json`, übernommen aus den React-Übersetzungen. *(je Phase die Texte der Phase)*
 - 🔧 R9e Tests je Phase in `backend/tests/test_ui_*.py` mit WebSocket-Testclient: Mandantentrennung (A sieht nichts von B), Admin-Aktionen für Nicht-Admins abgewiesen, deaktivierter Nutzer abgewiesen, dazu die Abläufe der Phase. Klicktest im Browser durch den Nutzer am Phasenende.
 
@@ -82,5 +82,7 @@ Phase 7 (0.15.0): Serverseite in `tests/test_ui_admin.py` getestet (Ollama, SMTP
 
 ## Betrieb
 
-- ⬜ R80 Health-Endpunkt ohne Anmeldung.
-- ⬜ R81 Install-/Update-Skripte und README auf die neue Oberfläche umstellen.
+Phase 8 (1.0.0): Umstieg. Tests, ruff, Smoke-Start und `bash -n` der Skripte gelaufen; Lauf von install/update auf dem LXC, Pangolin-Umstellung und Android-Build offen.
+
+- ✅ R80 Health-Endpunkt ohne Anmeldung. *(`tests/test_api.py::test_health`)*
+- 🔧 R81 Install-/Update-Skripte und README auf die neue Oberfläche umstellen. *(Node/npm und Frontend-Build raus, API 127.0.0.1, `TASKS_UI_HOST`/`TASKS_UI_PORT` in tasks.env, Smoke prüft UI auf 5001, nginx auf 5001 mit WebSocket, update entfernt `/opt/tasks/static` und warnt bei nginx auf 5000; Syntax geprüft, Lauf auf dem LXC offen)*
