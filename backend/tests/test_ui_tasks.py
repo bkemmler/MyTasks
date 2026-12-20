@@ -286,7 +286,7 @@ async def test_detail_save_writes_only_changed_fields(app_ui):
     def scenario():
         a = connect(app, clients, "anna", "anna-password-1")
         opened(a, uuid)
-        for path, value in (("title", " Bericht v2 "), ("due", "2026-12-22T00:00"), ("rec", "weekly"),
+        for path, value in (("title", " Bericht\n v2 "),("due", "2026-12-22T00:00"), ("rec", "weekly"),
                             ("cat", work), ("prio", 1), ("notes", "neu"), ("waiting", "  ")):
             change(a, f"me.d.{path}", value)
         a.send({"type": "ping"})  # keep the order: changes are applied before the event

@@ -348,7 +348,7 @@
       {
         "type": "dialog", "id": "detail_dlg", "title": "@detail.dialog_title", "open": "{me.d.open}",
         "children": [
-          { "type": "input", "id": "d_title", "label": "@detail.title", "value": "{me.d.title}",
+          { "type": "input", "id": "d_title", "kind": "multiline", "label": "@detail.title", "value": "{me.d.title}",
             "required": true, "max_length": 200, "message": "@detail.title_invalid" },
           { "type": "grid", "columns": 2, "gap": "s", "children": [
             { "type": "row", "gap": "s", "align": "end", "children": [

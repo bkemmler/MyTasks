@@ -2,7 +2,7 @@
 
 uikit commit used: `560d81f` (first check: `ac8d53a`). Nothing here is rebuilt inside tasky; each gap lists the interim workaround.
 
-**Still open: G3, G4, G5, G6, G7, G8, G10, G11, G12, G13, G14** None of them blocks the switch any more (G1 and G2 were closed by package E1); G3, G5 and G13 lose a feature, the rest is cosmetic or rarely used.
+**Still open: G3, G4, G5, G6, G7, G8, G10, G11, G12, G13, G14, G15** None of them blocks the switch any more (G1 and G2 were closed by package E1); G3, G5 and G13 lose a feature, the rest is cosmetic or rarely used.
 
 | # | Missing | Needed for | Urgency | Workaround for now |
 |---|---|---|---|---|
@@ -20,6 +20,7 @@ uikit commit used: `560d81f` (first check: `ac8d53a`). Nothing here is rebuilt i
 | G12 | Own HTTP routes with path parameters (`App.route` is exact path) | `/api/v1/tasks/{uuid}/…` if external clients use the API | low | Keep FastAPI for `/api/v1` next to uikit. |
 | G13 | End a user's sessions at once with `users=check` (README: "With a function, a user you delete keeps an open session until it idles out or logs out"; `python/uikit/auth.py` shortcut comment) | Admin deactivates or deletes a user, admin resets a password (`Admin.tsx:134-176`, backend `admin/users` reset-password) | medium | Short `session_idle`, and every handler and row provider checks that `app.user` is still active in the DB and refuses otherwise. |
 | G14 | Shortcuts without modifier (schema `shortcut` pattern allows single keys only for F1–F12 and Delete) | Concept 9.3 keyboard use: `x` complete, `1`–`4` priority, `t` tomorrow, `/` search; advertised in `Tasks.tsx:302-304` but not implemented in tasky today | low | Toolbar buttons with `Alt+X`, `Alt+1`…`Alt+4`, `Alt+T` acting on the selected row. |
+| G15 | Dialog width and textarea height (schema `el_dialog` has no `width`/`size`, `web/uikit.js` `dialog()` leaves `wa-dialog` at its default of about 31rem; `input` `multiline` has no `rows`) | Task detail dialog: long titles and the two-column grid are cramped (found in use after 1.0.0) | low | Title field is `multiline` (default textarea height, newlines collapsed to spaces on save); dialog stays at default width. |
 
 ## Mapping (covered by uikit)
 

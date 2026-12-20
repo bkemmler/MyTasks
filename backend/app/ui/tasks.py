@@ -238,7 +238,8 @@ def _changes(form: dict, before: dict) -> dict:
     due = datetime.fromisoformat(form["due"]) if form.get("due") else None
     updates: dict = {}
     if "title" in changed:
-        updates["title"] = str(form["title"]).strip()
+        # the title field is multiline only for reading; a title stays one line
+        updates["title"] = " ".join(str(form["title"]).split())
     if "due" in changed:
         updates["due_at"] = due
         if due:  # midnight means "the whole day", as the capture pipeline stores it
