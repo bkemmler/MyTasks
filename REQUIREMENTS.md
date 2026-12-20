@@ -51,7 +51,9 @@ Phase 3 (0.11.0): Serverseite in `tests/test_ui_tasks.py` getestet; Browser-Klic
 
 ## Kategorien
 
-- ⬜ R40 Kategorien anlegen, umbenennen, löschen (mit Bestätigung); Farbe aus fester Farbliste (Übergang für G6).
+Phase 4 (0.12.0): Serverseite in `tests/test_ui_categories.py` getestet; Browser-Klicktest offen.
+
+- 🔧 R40 Kategorien anlegen, umbenennen, löschen (mit Bestätigung); Farbe aus fester Farbliste (Übergang für G6). *(Anlegen, Sortierung, doppelter Name, fremde Farbe, Umbenennen mit alter Picker-Farbe, Löschen entkoppelt Aufgaben und setzt den Filter zurück, fremde Kategorie, deaktivierter Nutzer getestet)*
 
 ## Reports
 

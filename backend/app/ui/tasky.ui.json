@@ -114,7 +114,33 @@
               ] },
             { "type": "text", "text": "@tasks.legend", "style": "muted" }
           ] },
-          { "type": "tab", "title": "@nav.categories", "children": [] },
+          { "type": "tab", "title": "@nav.categories", "children": [
+            { "type": "row", "gap": "s", "align": "end", "children": [
+              { "type": "input", "id": "cat_name", "grow": 1, "value": "{me.c.name}",
+                "placeholder": "@categories.new_placeholder", "max_length": 255, "message": "@categories.name_invalid" },
+              { "type": "select", "id": "cat_color", "value": "{me.c.color}", "options": "{me.c.colors}" },
+              { "type": "button", "text": "@categories.add", "variant": "primary", "validate": true, "on_click": "cat.create" }
+            ] },
+            { "type": "row", "gap": "s", "children": [
+              { "type": "button", "text": "@categories.edit", "on_click": "cat.edit", "enabled": "{me.c.sel}" },
+              { "type": "button", "text": "@categories.delete", "variant": "danger", "on_click": "cat.delete_ask", "enabled": "{me.c.sel}" }
+            ] },
+            { "type": "table", "id": "cats", "grow": 1, "rows": "{me.c.rows}", "row_key": "id", "selected": "{me.c.sel}",
+              "on_activate": "cat.edit", "visible": "{me.c.has_rows}",
+              "context_menu": [
+                { "text": "@categories.edit", "on_click": "cat.edit" },
+                { "separator": true },
+                { "text": "@categories.delete", "on_click": "cat.delete_ask" }
+              ],
+              "columns": [
+                { "key": "color", "title": "@categories.color", "width": 110,
+                  "badges": { "#3b82f6": "primary", "#22c55e": "success", "#ef4444": "danger",
+                              "#f97316": "warning", "#eab308": "warning" } },
+                { "key": "name", "title": "@categories.name" }
+              ] },
+            { "type": "text", "text": "@categories.empty", "style": "muted", "visible": "{!me.c.has_rows}" },
+            { "type": "text", "text": "@categories.legend", "style": "muted" }
+          ] },
           { "type": "tab", "title": "@nav.reports", "children": [] },
           { "type": "tab", "title": "@nav.settings", "children": [] },
           { "type": "tab", "title": "@nav.admin", "visible": { "path": "me.role", "eq": "admin" }, "children": [] }
@@ -187,6 +213,29 @@
           { "type": "row", "gap": "s", "children": [
             { "type": "button", "text": "@btn.save", "variant": "primary", "validate": true, "default": true, "on_click": "detail.save" },
             { "type": "button", "text": "@btn.cancel", "on_click": "detail.cancel" }
+          ] }
+        ]
+      },
+      {
+        "type": "dialog", "id": "cat_edit_dlg", "title": "@categories.edit_title", "open": "{me.c.e_open}",
+        "children": [
+          { "type": "input", "id": "cat_e_name", "label": "@categories.name", "value": "{me.c.e_name}",
+            "required": true, "max_length": 255, "message": "@categories.name_invalid" },
+          { "type": "select", "id": "cat_e_color", "label": "@categories.color", "value": "{me.c.e_color}", "options": "{me.c.e_colors}" },
+          { "type": "row", "gap": "s", "children": [
+            { "type": "button", "text": "@btn.save", "variant": "primary", "validate": true, "default": true, "on_click": "cat.save" },
+            { "type": "button", "text": "@btn.cancel", "on_click": "cat.edit_cancel" }
+          ] }
+        ]
+      },
+      {
+        "type": "dialog", "id": "cat_del_dlg", "title": "@categories.delete", "open": "{me.c.del_open}",
+        "children": [
+          { "type": "text", "text": "@categories.delete_confirm" },
+          { "type": "text", "text": "@categories.delete_hint", "style": "muted" },
+          { "type": "row", "gap": "s", "children": [
+            { "type": "button", "text": "@categories.delete", "variant": "danger", "on_click": "cat.delete" },
+            { "type": "button", "text": "@btn.cancel", "on_click": "cat.delete_cancel", "default": true }
           ] }
         ]
       }

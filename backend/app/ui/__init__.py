@@ -116,6 +116,7 @@ def _register() -> None:
             return
         ui.set("me.role", "admin" if user.is_admin else "user")
         tasks.on_connect(user)
+        categories.on_connect(user)
         if user.username.lower() not in _lang_applied:  # once per login name, set_lang resends the init
             _lang_applied.add(user.username.lower())
             ui.set_lang(normalize_locale(user.locale))
@@ -127,6 +128,7 @@ def _register() -> None:
             ui.set_lang(lang)
 
     tasks.register()
+    categories.register()
 
 
 def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
@@ -137,6 +139,7 @@ def start(loop: asyncio.AbstractEventLoop, host: str = settings.bind_host,
     _lang_applied.clear()
     state = copy.deepcopy(STATE)
     state["me"].update(copy.deepcopy(tasks.DEFAULTS))
+    state["me"]["c"] = copy.deepcopy(categories.DEFAULTS)
     ui = App(TEMPLATE, state=state, host=host, port=port, users=lambda n, p: run(_check(n, p)))
     _register()
     ui.start()
@@ -153,4 +156,4 @@ def stop() -> None:
         ui = None
 
 
-from app.ui import tasks  # noqa: E402  (tasks imports this module, so it comes last)
+from app.ui import categories, tasks  # noqa: E402  (they import this module, so they come last)

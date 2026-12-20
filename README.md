@@ -2,8 +2,9 @@
 
 Self-hosted task application (FastAPI + SQLite + React) that turns free-form text into structured tasks — primarily via local rule-based extraction, with an optional Ollama model as fallback.
 
-**Version:** 0.11.1 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
+**Version:** 0.12.0 (Server) · Android-App 1.2.3 (separates Release, siehe unten)
 
+Changelog 0.12.0: uikit web UI phase 4 — categories tab: create, rename, recolour (fixed colour list), delete with confirmation; tasks of a deleted category are kept without a category.
 Changelog 0.11.1: install fix — depend on `sqlalchemy[asyncio]` so pip installs `greenlet`; SQLAlchemy 2.1 no longer pulls it in and the API failed to start on fresh installs.
 Changelog 0.11.0: uikit web UI phase 3 — task detail dialog (double-click, Enter, Alt+D or context menu): title, due date with +1/+2/+3 days and clear, original due date, recurrence, category, status, priority, waiting for, description, notes, subtasks, raw text. Save writes only the fields changed in the dialog; setting the status to done creates the next recurrence instance.
 Changelog 0.10.0: uikit web UI phase 2 — capture (field, Ctrl+Enter, Ctrl+K dialog) and task list (view tabs, filters, paged table, complete with undo, priority, review, reparse, delete, live update from the worker).
@@ -67,8 +68,9 @@ The React UI is being replaced by a [uikit](https://github.com/bkemmler/uikit) U
 - No TLS on the port itself: use it behind Pangolin/HTTPS or in a trusted network only.
 - **Tasks tab:** capture field (send with the button or Ctrl+Enter; Ctrl+K opens a capture dialog from anywhere), view tabs (Today … All), filters, and a paged task table. Row actions sit in the context menu (right-click) and the toolbar: complete (Alt+X, 4 s undo), priority (Alt+1…4), confirm review, reparse, delete (with confirmation). The table reloads when the LLM worker changes a task. View, filters and capture text live in memory per user and reset on server restart.
 - **Task details:** double-click a row, press Enter, Alt+D or use the context menu. Edit title, due date and time (+1/+2/+3 days, ✕ clears it), recurrence, category, status, priority, waiting for, description and notes; subtasks and the original raw text are shown read-only. Save (Enter) writes only the fields you changed, so a concurrent LLM update to other fields is kept; Cancel or Escape discards.
+- **Categories tab:** add a category (name + colour), edit it (double-click, Enter, toolbar or context menu) to rename or recolour, delete with confirmation; tasks of a deleted category are kept without a category. Colours come from a fixed list of eight, because uikit has no colour picker yet; a colour set earlier in the React UI is kept and shown as its hex value.
 - uikit is a vendored copy in `backend/vendor/uikit/`; the version is in `UIKIT_VERSION`. To update, copy `python/uikit`, `web`, `schema` and `themes` from uikit again.
-- Tests: `uv run --no-sync --directory backend pytest tests/test_ui_auth.py tests/test_ui_tasks.py`
+- Tests: `uv run --no-sync --directory backend pytest tests/test_ui_auth.py tests/test_ui_tasks.py tests/test_ui_categories.py`
 
 LLM and email are configured **per user** in the app under **Settings**:
 
