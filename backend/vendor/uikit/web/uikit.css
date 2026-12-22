@@ -58,6 +58,7 @@ body {
 .uk-invalid { --wa-form-control-border-color: var(--uk-danger); }
 
 .uk-field { position: relative; }
+wa-input::part(input), wa-textarea::part(textarea) { text-align: var(--uk-align, start); } /* input align (R3.50) */
 .uk-suggest {
   position: absolute; left: 0; right: 0; top: 100%; z-index: 10;
   max-height: 14rem; overflow: auto;
@@ -98,11 +99,23 @@ wa-tab-panel { --padding: var(--uk-m) 0 0 0; }
 wa-tab-panel[active] { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
 wa-tab-panel::part(base) { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
 .uk-tabbody { flex: 1 1 0; }
+/* in a repeat entry (R3.56) tabs and tables are as tall as their content */
+.uk-fit::part(base), .uk-fit::part(body), .uk-fit > wa-tab-panel[active], .uk-fit > wa-tab-panel::part(base), .uk-fit .uk-tabbody { flex: none; overflow: visible; }
+.uk-table.uk-fit { height: auto; }
 
 /* --- split ------------------------------------------------------------ */
 wa-split-panel { min-height: 200px; --min: 10%; --max: 90%; }
 .uk-pane { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; overflow: auto; padding: var(--uk-s); }
-.uk-pane > * { flex: none; min-height: 0; }
+.uk-pane > * { flex: 1 0 auto; min-height: 0; } /* fills the pane, so children with grow (tables) get its height */
+
+/* --- dialog with a height (R3.57): the body fills it, the content scrolls or grows in it --- */
+wa-dialog.uk-high::part(dialog) { height: var(--uk-height); } /* wa-dialog keeps it within the window */
+wa-dialog.uk-high::part(body) { min-height: 0; display: flex; flex-direction: column; }
+wa-dialog.uk-high > .uk-column { flex: 1 0 auto; }
+/* without one there is no space to share: grow would make a table 0 high, so everything is as high as its content (R14.11) */
+wa-dialog:not(.uk-high) :is(.uk-column, .uk-card, .uk-pane) > * { flex-basis: auto !important; } /* over the inline style of grow */
+wa-dialog:not(.uk-high) wa-tab-group::part(base), wa-dialog:not(.uk-high) wa-tab-group::part(body),
+wa-dialog:not(.uk-high) wa-tab-panel[active], wa-dialog:not(.uk-high) wa-tab-panel::part(base), wa-dialog:not(.uk-high) .uk-tabbody { flex: none; }
 
 /* --- table (Tabulator, recoloured from the theme) ---------------------- */
 .uk-table { height: 240px; outline-offset: 2px; }
@@ -126,6 +139,14 @@ wa-split-panel { min-height: 200px; --min: 10%; --max: 90%; }
 .uk-table .tabulator-row:hover { background: var(--uk-surface-alt); }
 .uk-table .tabulator-row.uk-selected,
 .uk-table .tabulator-row.uk-selected:hover { background: var(--uk-selection); color: var(--uk-on-selection); }
+.uk-table .tabulator-cell.uk-edit { cursor: text; }
+.uk-table .tabulator-cell.uk-edit:hover { box-shadow: inset 0 0 0 1px var(--uk-border); }
+.uk-cell-input { width: 100%; height: 100%; padding: 0; border: 0; box-sizing: border-box; background: var(--uk-surface); color: var(--uk-text); font: inherit; outline: 2px solid var(--uk-focus); }
+.uk-table .tabulator-cell input[type="checkbox"] { accent-color: var(--uk-primary); cursor: pointer; }
+.uk-cell-button { min-width: 1.5rem; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.uk-cell-button:has(.uk-badge) { text-decoration: none; }
+.uk-table .tabulator-cell input[type="checkbox"]:focus-visible,
+.uk-cell-button:focus-visible { outline: 2px solid var(--uk-focus); }
 .uk-badges { display: inline-flex; gap: var(--uk-s); }
 .uk-badge {
   --c: var(--uk-muted);
@@ -152,3 +173,43 @@ wa-split-panel { min-height: 200px; --min: 10%; --max: 90%; }
 .uk-card > :last-child { flex: 1 1 auto; min-height: 0; }
 .uk-image { display: block; max-width: 100%; }
 .uk-embed { width: 100%; border: 1px solid var(--uk-border); border-radius: var(--uk-radius); background: var(--uk-surface); box-sizing: border-box; }
+
+/* --- printing (R14.5) ------------------------------------------------- */
+/* uikit.js sets the light colours and builds .uk-print, the table with all its rows */
+.uk-print { display: none; }
+@media print {
+  /* nothing scrolls or fills a height: everything is as long as its content */
+  html, body, #app, .uk-window, .uk-pane { height: auto; overflow: visible; }
+  body { background: #fff; print-color-adjust: exact; }
+  .uk-body, wa-tab-group::part(body), wa-dialog::part(body) { overflow: visible; }
+  /* blocks with margins: browsers break nested flex columns badly (Firefox adds dozens of empty pages) */
+  .uk-window, .uk-column, .uk-card, .uk-pane, wa-split-panel, wa-tab-group, wa-tab-group::part(base), wa-tab-group::part(body),
+  wa-tab-panel[active], wa-tab-panel::part(base), wa-dialog[open]::part(dialog), wa-dialog::part(body) { display: block; }
+  .uk-column.uk-gap-s > * + *, .uk-card > * + * { margin-top: var(--uk-s); }
+  .uk-column.uk-gap-m > * + *, .uk-pane + .uk-pane { margin-top: var(--uk-m); }
+  .uk-column.uk-gap-l > * + * { margin-top: var(--uk-l); }
+
+  .uk-menu, .uk-toolbar, .uk-statusbar, #toasts, #overlay, wa-button, .uk-suggest, .uk-table,
+  wa-tab:not([active]), wa-split-panel::part(divider) { display: none !important; }
+
+  /* an open dialog alone; of several the one that has the keyboard */
+  body:has(wa-dialog[open]) .uk-window > :not(wa-dialog), wa-dialog[open] ~ wa-dialog[open] { display: none !important; }
+  wa-dialog::part(dialog) { position: absolute; inset: 0 0 auto 0; width: auto; max-width: none; height: auto; max-height: none;
+    margin: 0; overflow: visible; box-shadow: none; }
+  wa-dialog::part(header-actions) { display: none; }
+  wa-dialog { --backdrop-color: transparent; }
+
+  .uk-print { display: block; }
+  .uk-row:has(.uk-print) { align-items: flex-start !important; } /* centred, the shorter table would start pages later */
+  .uk-print table { width: 100%; border-collapse: collapse; }
+  .uk-print th, .uk-print td { padding: 0.15rem 0.25rem; border: 1px solid var(--uk-border); vertical-align: top; }
+  .uk-print .uk-long { overflow-wrap: anywhere; } /* not everywhere: narrow columns would break within words */
+  .uk-print th { background: var(--uk-surface-alt); }
+  .uk-print p { margin: var(--uk-s) 0 0; color: var(--uk-muted); }
+  .uk-badges { flex-wrap: wrap; }
+  .uk-print tr, .uk-stat, .uk-chart, .uk-image, .uk-field { break-inside: avoid; }
+  .uk-text-heading, .uk-text-subheading, .uk-card-title { break-after: avoid; }
+  .uk-chart { height: auto; }
+  .uk-chart canvas { max-width: 100%; height: auto !important; }
+  wa-textarea::part(textarea) { height: auto; field-sizing: content; }
+}

@@ -14,7 +14,7 @@ Worker und Datenbank bleiben.
 - ✅ R6 Deaktivierte/gelöschte Nutzer werden sofort abgewiesen: jeder Handler prüft „Nutzer aktiv“ (Übergang für G13). *(`app.ui.handler`, auch gesperrte Konten)*
 - 🔧 R7 Android-App nur noch im Pangolin-SSO-Modus; Test hinter Pangolin, dass die uikit-WebSocket durchkommt. *(App 1.3.0: Token-Modus und `inject.js` entfernt, alte Tokens werden gelöscht; Build in Android Studio und Test hinter Pangolin offen)*
 - 🔧 R8 Sprache DE/EN pro Nutzer, dauerhaft in `User.locale`; Ansicht, Filter und Enter-Modus nur im Speicher (`me.`), nach Neustart Standardwerte. *(Sprache getestet; Ansicht/Filter/Erfassungstext in `me.` seit Phase 2)*
-- 🔧 R9 uikit als feste Kopie unter `backend/vendor/uikit/`, Commit-Hash in `UIKIT_VERSION`; kein npm/Node mehr. *(Kopie 0f7bbf4 da, install/update kopieren `vendor/`; seit 1.0.0 kein Node/npm mehr in install/update)*
+- 🔧 R9 uikit als feste Kopie unter `backend/vendor/uikit/`, Commit-Hash in `UIKIT_VERSION`; kein npm/Node mehr. *(Kopie 0aa22df = uikit 0.11.0 da, install/update kopieren `vendor/`; seit 1.0.0 kein Node/npm mehr in install/update)*
 - 🔧 R9a Übergang: uikit-Oberfläche auf eigenem Port parallel zur React-Oberfläche; erst nach Abnahme zeigt Pangolin auf uikit, dann `frontend/` und npm-Teil aus `install.sh` entfernen. *(Auf Wunsch ohne Abnahme in 1.0.0 umgeschaltet; Pangolin auf 5001 stellt der Nutzer um)*
 - 🔧 R9b `/api/v1` bleibt, lauscht nach dem Umstieg nur auf `127.0.0.1`; FastAPI bleibt Träger von Worker und Health. *(Default `bind_host` 127.0.0.1, install schreibt es, update stellt tasks.env und Unit um; Smoke: API 200 auf 127.0.0.1:5000, `/` 404)*
 

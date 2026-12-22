@@ -74,6 +74,27 @@ export function condDeps(c) {
   return c && typeof c === 'object' ? [c.path] : [];
 }
 
+// repeat (R3.49): a copy of the entry template for entry `index` of the list at `list`, with
+// {.x}, {!.x}, {.} and condition paths ".x" made absolute; every element gets _index (sent as data.index)
+// and _indexes (outer entries first, R3.52). The children of an inner repeat keep their {.x}: they
+// belong to the inner entries and are expanded when the inner repeat draws them.
+export function expand(node, list, index, outer = []) {
+  const abs = (p) => `${list}.${index}${p === '.' ? '' : p}`;
+  if (typeof node === 'string') return node.replace(/\{(!?)(\.[A-Za-z0-9_.]*)\}/g, (_, neg, p) => `{${neg}${abs(p)}}`);
+  if (Array.isArray(node)) return node.map((v) => expand(v, list, index, outer));
+  if (node === null || typeof node !== 'object') return node;
+  const out = {};
+  for (const [k, v] of Object.entries(node)) {
+    if (k === 'children' && node.type === 'repeat') out[k] = v;
+    else out[k] = k === 'path' && typeof v === 'string' && v.startsWith('.') ? abs(v) : expand(v, list, index, outer);
+  }
+  if (typeof node.type === 'string') {
+    out._index = index;
+    out._indexes = [...outer, index];
+  }
+  return out;
+}
+
 // True if a change at path `changed` can affect something that depends on path `dep`.
 export function affects(changed, dep) {
   return changed === dep || changed.startsWith(dep + '.') || dep.startsWith(changed + '.');
@@ -114,6 +135,43 @@ export function badges(value, map) {
   const items = Array.isArray(value) ? value : [value];
   return items.filter((v) => v !== undefined && v !== null && v !== '')
     .map((v) => ({ text: String(v), color: Object.hasOwn(map, String(v)) ? map[String(v)] : 'neutral' }));
+}
+
+// Text of a table cell as the filter and the CSV file see it.
+const cellText = (c, v) => (c.badges ? badges(v, {}).map((b) => b.text).join(', ') : String(v ?? ''));
+
+const words = (query) => String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+export const filtering = (query) => words(query).length > 0;
+
+// Rows in which every word of query occurs in some of the (visible) columns; in a tree also the rows above them.
+export function filterRows(rows, columns, query, tree) {
+  const all = words(query);
+  if (!all.length) return rows;
+  const cols = columns.filter((c) => c.edit !== 'checkbox');
+  const keep = (list) => list.flatMap((row) => {
+    const { children, ...own } = row;
+    const kids = tree ? keep(children ?? []) : [];
+    const shown = cols.map((c) => cellText(c, row[c.key])).join('\n').toLowerCase(); // no word contains a line break
+    if (!kids.length && !all.every((w) => shown.includes(w))) return [];
+    return [tree ? { ...own, ...(kids.length ? { children: kids } : {}) } : row];
+  });
+  return keep(rows);
+}
+
+// CSV file for Excel: semicolon, BOM, CRLF. titles: shown titles of the columns.
+export function csv(rows, columns, titles, tree) {
+  const cell = (s) => {
+    // text that a spreadsheet would run as a formula; numbers like -5 stay numbers
+    if (/^[=+\-@]/.test(s) && !/^-[0-9]+([.,][0-9]+)?$/.test(s)) s = `'${s}`;
+    return /[;"\r\n]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  };
+  const lines = [titles.map(cell)];
+  const add = (list) => list.forEach((row) => {
+    lines.push(columns.map((c) => (c.edit === 'checkbox' ? (row[c.key] ? '1' : '0') : typeof row[c.key] === 'number' ? String(row[c.key]) : cell(cellText(c, row[c.key])))));
+    if (tree) add(row.children ?? []);
+  });
+  add(rows);
+  return `\ufeff${lines.map((l) => `${l.join(';')}\r\n`).join('')}`;
 }
 
 // Markdown subset -> list of blocks, for richtext. Inline parts are [{t, b, i, code, href}].

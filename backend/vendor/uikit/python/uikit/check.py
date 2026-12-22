@@ -4,21 +4,28 @@
 Usage:
   python3 tools/uikit_check.py FILE [FILE ...] [--target web|native] [--state STATE.json]
   python3 tools/uikit_check.py --list-elements
+  uikit-check ...   (same, with uikit installed as a package)
 
 Checks for a template: format schema, unique ids, placement of menu/toolbar/statusbar/dialog,
-table rules, translation keys in every language, and with --target native that no web-only
+table rules, repeat rules ({.x} only inside, allowed elements), translation keys in every language, and with --target native that no web-only
 element is used. With --state every {path} binding must exist in the given state file.
 A file with "uikit_theme" is checked against the theme schema.
 
+Lines starting with "warning:" (e.g. keys the browser keeps) are shown but do not fail.
 Exit code 0 = all files ok, 1 = at least one problem (or unreadable file).
 """
+from __future__ import annotations  # X | None and dict[...] in hints on Python 3.9
+
 import argparse
 import json
 import re
 import sys
 from pathlib import Path
+from typing import Any, Sequence
 
-ROOT = Path(__file__).resolve().parents[2]
+# web/, schema/ and themes/: in the installed package under uikit/_data (pyproject.toml), else the repo root
+_HERE = Path(__file__).resolve().parent
+ROOT = _HERE / "_data" if (_HERE / "_data").is_dir() else _HERE.parents[1]
 SCHEMA_DIR = ROOT / "schema"
 
 # shortcut: own validator for exactly the keywords our two schemas use, so that no project
@@ -27,10 +34,22 @@ IGNORED = {"$schema", "$id", "title", "description", "$defs", "x-target"}
 CHECKED = {"$ref", "type", "const", "enum", "pattern", "minimum", "maximum", "required",
            "properties", "additionalProperties", "items", "minItems", "maxItems", "anyOf", "oneOf"}
 PLACEHOLDER = re.compile(r"\{!?([A-Za-z_][A-Za-z0-9_.]*)\}")
-WINDOW_ONLY = {"menu", "toolbar", "statusbar", "dialog"}
+WINDOW_ONLY = {"menu", "toolbar", "statusbar", "dialog", "tray"}
+BROWSER_KEYS = {"Ctrl+N", "Ctrl+T", "Ctrl+W", "Ctrl+Tab"}  # the browser never hands them to the page
+# shortcut: nothing that needs a unique id or keeps own state (table, tabs, dialog); widen when an app needs it
+IN_REPEAT = {"row", "column", "grid", "text", "input", "select", "checkbox", "switch", "button", "stat", "progress",
+             "image", "repeat", "table", "tabs", "tab"}
+RELATIVE = re.compile(r"\{!?\.")
 
 
-def lint_schema(s, where="#"):
+def relative(el):
+    """True if the element's own properties (not its children) use {.x} or a condition path .x."""
+    own = {k: v for k, v in el.items() if k != "children"}
+    return any(isinstance(v, str) and (RELATIVE.search(v) or (k == "path" and v.startswith(".")))
+               for k, v in walk(own))
+
+
+def lint_schema(s: dict[str, Any], where: str = "#") -> None:
     """Fail loudly on keywords the validator would silently skip."""
     unknown = set(s) - IGNORED - CHECKED
     if unknown:
@@ -46,7 +65,7 @@ def lint_schema(s, where="#"):
             lint_schema(sub, f"{where}/{k}/{i}")
 
 
-def load_schema(name):
+def load_schema(name: str) -> dict[str, Any]:
     schema = json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
     lint_schema(schema)
     return schema
@@ -67,7 +86,7 @@ def is_type(v, t):
     return isinstance(v, {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}[t])
 
 
-def validate(s, v, root, path="root"):
+def validate(s: dict[str, Any], v: Any, root: dict[str, Any], path: str = "root") -> list[str]:
     """Return a list of messages; empty list = valid."""
     errs = []
     if "$ref" in s:
@@ -155,13 +174,15 @@ def shortcuts(node, top=True):
             return
         if "shortcut" in node:
             yield node["shortcut"]
+        if node.get("type") in ("window", "dialog"):
+            yield from (k["key"] for k in node.get("keys", []))
         node = list(node.values())
     if isinstance(node, list):
         for v in node:
             yield from shortcuts(v, False)
 
 
-def lookup(state, path):
+def get(state, path, missing=None):
     cur = state
     for seg in path.split("."):
         if isinstance(cur, dict) and seg in cur:
@@ -169,23 +190,45 @@ def lookup(state, path):
         elif isinstance(cur, list) and seg.isdigit() and int(seg) < len(cur):
             cur = cur[int(seg)]
         else:
-            return False
-    return True
+            return missing
+    return cur
+
+
+def lookup(state, path):
+    return get(state, path, lookup) is not lookup
 
 
 def web_only_types(schema):
     return {d["properties"]["type"]["const"] for d in schema["$defs"].values() if d.get("x-target") == "web"}
 
 
-def check_template(doc, base_dir, schema, target="web", state=None):
+def check_template(doc: dict[str, Any], base_dir: Path, schema: dict[str, Any], target: str = "web",
+                   state: Any = None) -> list[str]:
+    """Problems of a template; empty list = ok. Lines starting with "warning:" or (with
+    state) "state:" do not make it invalid."""
     errs = validate(schema, doc, schema)
     if errs:
         return errs  # the checks below rely on a well-formed document
 
-    seen = {}
+    seen, navigates, tables, exports, exportable = {}, [], set(), [], set()
     web_only = web_only_types(schema)
+    inside = {id(sub) for el, _p, _q in elements(doc["root"]) if el["type"] == "repeat"
+              for sub, _r, _s in list(elements(el))[1:]}
     for el, path, parent in elements(doc["root"]):
         kind = el["type"]
+        if id(el) in inside:
+            if kind not in IN_REPEAT or (kind == "input" and el.get("secret")):
+                errs.append(f"{path}: {'secret input' if kind == 'input' else kind} is not allowed inside repeat")
+            if kind == "table" and el.get("paged"):  # its id would not be unique, rows requests need it
+                errs.append(f"{path}: a paged table is not allowed inside repeat")
+            if "view" in el:  # an index is no identity: the view would move to another entry
+                errs.append(f"{path}: view is not allowed inside repeat")
+        elif relative(el):
+            errs.append(f"{path}: {{.…}} and path '.…' only work inside repeat")
+        if kind == "repeat" and state is not None and id(el) not in inside:
+            items = get(state, el["items"][1:-1])
+            if items is not None and not isinstance(items, list):
+                errs.append(f"warning: {path}: items {el['items']} is not a list in the state file")
         if "id" in el:
             if el["id"] in seen:
                 errs.append(f"{path}: id '{el['id']}' already used at {seen[el['id']]}")
@@ -193,10 +236,23 @@ def check_template(doc, base_dir, schema, target="web", state=None):
         if kind in WINDOW_ONLY and parent is not doc["root"]:
             errs.append(f"{path}: {kind} is only allowed directly inside the window")
         if kind == "table":
+            tables.add(el.get("id"))
             if el.get("paged") and "id" not in el:
                 errs.append(f"{path}: a paged table needs an id")
             if not el.get("paged") and "rows" not in el:
                 errs.append(f"{path}: a table needs rows or paged: true")
+            if el.get("paged") and el.get("tree"):
+                errs.append(f"{path}: a tree table cannot be paged")
+            if el.get("paged") and "filter" in el:
+                errs.append(f"{path}: a paged table cannot have filter, the application filters in its row function")
+            if not el.get("paged") and id(el) not in inside:
+                exportable.add(el.get("id"))
+            for i, col in enumerate(el["columns"]):
+                if "edit" in col and "on_edit" not in el:
+                    errs.append(f"{path}.columns[{i}]: edit needs on_edit at the table")
+                for key in ("badges", "on_click"):
+                    if "edit" in col and key in col:
+                        errs.append(f"{path}.columns[{i}]: edit and {key} do not go together")
         if kind == "input" and el.get("secret"):
             if "id" not in el:
                 errs.append(f"{path}: a secret input needs an id")
@@ -205,6 +261,8 @@ def check_template(doc, base_dir, schema, target="web", state=None):
                     errs.append(f"{path}: a secret input must not have {key}")
         elif kind == "input" and "value" not in el:
             errs.append(f"{path}: an input needs value (or secret: true)")
+        if kind == "input" and "rows" in el and el.get("kind") != "multiline":
+            errs.append(f"{path}: rows needs kind multiline")
         for value in el.get("y_labels", {}) if kind == "chart" else ():
             try:
                 float(value)
@@ -214,14 +272,30 @@ def check_template(doc, base_dir, schema, target="web", state=None):
             found = list(shortcuts(el))
             for s in sorted({s for s in found if found.count(s) > 1}):
                 errs.append(f"{path}: shortcut {s} is used more than once")
+            for s in sorted(set(found) & BROWSER_KEYS):
+                errs.append(f"warning: {path}: {s} does not arrive in the web, the browser keeps it")
+        if kind == "dialog" and any(k["key"] == "Escape" for k in el.get("keys", [])):
+            errs.append(f"{path}: Escape closes the dialog and cannot be one of its keys")
+        if kind == "button" and "on_click" not in el and "csv" not in el:
+            errs.append(f"{path}: a button needs on_click or csv")
+        if "navigates" in el:
+            navigates.append((path, el["navigates"]))
+        entries = [n for _k, n in walk([el.get("items"), el.get("context_menu")]) if isinstance(n, dict)]
+        exports += [(path, n["csv"]) for n in [el, *entries] if "csv" in n]
         if target == "native" and kind in web_only:
             errs.append(f"{path}: {kind} is web only" + (f" (id '{el['id']}')" if "id" in el else ""))
+    for path, target in navigates:
+        if target not in tables:
+            errs.append(f"{path}: navigates '{target}' is not the id of a table")
+    for path, target in exports:
+        if target not in exportable:
+            errs.append(f"{path}: csv '{target}' is not the id of a table with rows outside repeat")
 
-    # texts: everything except regular expressions of inputs
-    texts = [v for k, v in walk(doc["root"]) if isinstance(v, str) and k != "pattern"]
+    # texts: everything except regular expressions of inputs and view, whose path is empty until the user changes something
+    texts = [v for k, v in walk(doc["root"]) if isinstance(v, str) and k not in ("pattern", "view")]
     paths = set()
     for k, v in walk(doc["root"]):
-        if isinstance(v, dict) and k in ("visible", "enabled", "active"):
+        if isinstance(v, dict) and k in ("visible", "enabled", "active", "checked") and not v["path"].startswith("."):
             paths.add(v["path"])
 
     keys = sorted({t[1:] for t in texts if t.startswith("@")})
@@ -255,7 +329,7 @@ def check_template(doc, base_dir, schema, target="web", state=None):
     return errs
 
 
-def check_file(path, target="web", state=None):
+def check_file(path: Path, target: str = "web", state: Any = None) -> list[str]:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -266,14 +340,14 @@ def check_file(path, target="web", state=None):
     return check_template(doc, path.parent, load_schema("template.schema.json"), target, state)
 
 
-def list_elements():
+def list_elements() -> None:
     schema = load_schema("template.schema.json")
     for name, d in schema["$defs"].items():
         if name.startswith("el_"):
             print(f"{d['properties']['type']['const']:<10} {'web only' if d.get('x-target') == 'web' else 'both'}")
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Check uikit template and theme files.")
     ap.add_argument("files", nargs="*", type=Path)
     ap.add_argument("--target", choices=["web", "native"], default="web")
@@ -295,8 +369,9 @@ def main(argv=None):
     failed = 0
     for path in args.files:
         errs = check_file(path, args.target, state)
-        failed += bool(errs)
-        print(f"{path}: {'ok' if not errs else f'{len(errs)} problem(s)'}")
+        bad = [e for e in errs if not e.startswith("warning:")]
+        failed += bool(bad)
+        print(f"{path}: {'ok' if not bad else f'{len(bad)} problem(s)'}")
         for e in errs:
             print(f"  {e}")
     return 1 if failed else 0

@@ -33,6 +33,7 @@ const send = (msg) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify
 
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+  fresh = true;
   ws.onopen = () => send({ type: 'hello', protocol: PROTOCOL, renderer: 'web', token, lang: navigator.language.slice(0, 2) });
   ws.onmessage = (e) => {
     let msg;
@@ -84,17 +85,22 @@ function handle(msg) {
     case 'rows':
       return ctx?.tables[msg.id]?.(msg);
     case 'notify':
-      return notify(msg);
-    case 'focus': {
-      const node = document.querySelector(`[data-uk="${CSS.escape(String(msg.id))}"]`);
-      return (node && (controls.get(node) ?? node))?.focus?.();
-    }
+      return onRelease(() => notify(msg));
+    case 'focus':
+      return onRelease(() => { // the element may be one that a held change shows
+        const node = document.querySelector(`[data-uk="${CSS.escape(String(msg.id))}"]`);
+        (node && (controls.get(node) ?? node))?.focus?.();
+      });
     case 'download': {
       // only links to this server: the message must not be able to send the browser elsewhere
       const url = new URL(String(msg.url), location.href);
       if (url.origin !== location.origin || !url.pathname.startsWith('/download/')) return undefined;
       return h('a', '', { href: url.href, download: String(msg.name ?? '') }).click();
     }
+    case 'message':
+      if (!ctx?.init.template.root.on_message) return console.warn('uikit: message for the page dropped, the window has no on_message');
+      posted.push(JSON.stringify(msg.data));
+      return window.postMessage(msg.data, location.origin);
     case 'close':
       return stop(MSG.ended);
     case 'error':
@@ -105,6 +111,34 @@ function handle(msg) {
     default:
       return send({ type: 'error', code: 'unknown_type', message: `unknown message type ${msg.type}` });
   }
+}
+
+// Bridge to a script in this page such as a browser extension (on_message, R14.9): its messages
+// become events. Any script in the page can send them, so the application must not trust them.
+// shortcut: only the last message is kept for (re)connecting, keep one per kind if an extension sends several
+const MAX_PAGE_MESSAGE = 16384; // bytes
+const posted = []; // sent by the application and still on their way back to this listener
+let kept;
+let fresh = true; // no init on this connection yet
+window.addEventListener('message', (e) => {
+  if (e.source !== window || e.origin !== location.origin) return;
+  let text;
+  try {
+    text = JSON.stringify(e.data);
+  } catch {
+    return; // no JSON, e.g. a cycle
+  }
+  const own = posted.indexOf(text);
+  if (own >= 0) return void posted.splice(own, 1);
+  if (!text?.startsWith('{')) return; // objects only
+  if (new TextEncoder().encode(text).length > MAX_PAGE_MESSAGE) return console.warn('uikit: message from the page is too large');
+  kept = text;
+  if (!fresh) forward();
+});
+
+function forward() {
+  const { root } = ctx.init.template;
+  if (kept) event(root, root.on_message, JSON.parse(kept));
 }
 
 async function notify(msg) {
@@ -122,17 +156,39 @@ function build(init) {
     return stop(`${MSG.error}: template format ${init.template?.uikit}`);
   }
   ctx?.cleanup.forEach((f) => f());
-  ctx = { init, state: init.state, i18n: init.i18n ?? {}, watchers: [], tables: {}, cleanup: [], after: [], dialogs: [] };
+  ctx = { init, state: init.state, i18n: init.i18n ?? {}, watchers: [], tables: {}, navs: {}, cleanup: [], after: [], dialogs: [], charts: new Set(), prints: new Set() };
   applyTheme(init.theme, init.mode);
   document.documentElement.lang = init.lang || 'en';
   app.replaceChildren(render(init.template.root, null));
-  ctx.after.forEach((f) => f()); // tables and charts need their element in the document
+  ctx.after.splice(0).forEach((f) => f()); // tables and charts need their element in the document
   overlay.hidden = true;
+  if (fresh) {
+    fresh = false;
+    forward();
+  }
   return undefined;
 }
 
-// The system colour scheme changed: rebuild with the same data (charts take colours at build time).
-darkQuery.addEventListener('change', () => ctx?.init.mode === 'system' && build(ctx.init));
+// A chart is a drawing: it does not follow the CSS variables, so it is drawn again.
+function recolor(mode) {
+  applyTheme(ctx.init.theme, mode);
+  ctx.charts.forEach((draw) => draw());
+}
+darkQuery.addEventListener('change', () => ctx?.init.mode === 'system' && recolor('system'));
+
+// Printing (Ctrl+P, R14.5): always light, and tables as plain HTML tables with all their rows,
+// because Tabulator only has the visible ones in the document. The rest is @media print in uikit.css.
+let printed = [];
+window.addEventListener('beforeprint', () => {
+  if (!ctx) return;
+  recolor('light');
+  printed.forEach((node) => node.remove()); // in case a browser left out the last afterprint
+  printed = [...ctx.prints].map((show) => show()).filter(Boolean);
+});
+window.addEventListener('afterprint', () => {
+  printed.splice(0).forEach((node) => node.remove());
+  if (ctx) recolor(ctx.init.mode);
+});
 
 function applyTheme(theme, mode) {
   const dark = mode === 'dark' || (mode !== 'light' && darkQuery.matches);
@@ -174,10 +230,13 @@ function watch(deps, fn) {
   fn();
 }
 
+// The state is up to date at once, only the drawing waits for the mouse button (R14.10).
 function refresh(changed) {
-  for (const w of [...ctx.watchers]) {
-    if (changed.some((c) => w.deps.some((d) => core.affects(c, d)))) w.fn();
-  }
+  onRelease(() => {
+    for (const w of [...ctx.watchers]) {
+      if (changed.some((c) => w.deps.some((d) => core.affects(c, d)))) w.fn();
+    }
+  });
 }
 
 const T = (str) => core.text(String(str), ctx.i18n, ctx.state);
@@ -194,8 +253,38 @@ function change(binding, value) {
   return true;
 }
 
+// view (R14.15): what the user arranged in a table or split. It may come from an old file, so
+// everything read from it is checked where it is used; what does not fit is as in the template.
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const viewOf = (el) => { const v = el.view && read(el.view); return isObject(v) ? v : {}; };
+const remember = (el, part) => !!el.view && change(el.view, { ...viewOf(el), ...part });
+
 function event(el, name, data) {
+  if (el._index !== undefined) data = { ...data, index: el._index, indexes: el._indexes }; // inside repeat
   if (name) send({ type: 'event', name, source: el.id, data });
+}
+
+// A click on a button or menu entry `it`: save the table named by csv, send on_click.
+function click(el, it, data) {
+  if (it.csv) saveCsv(it.csv);
+  event(el, it.on_click, data);
+}
+
+const shownColumns = (table) => table.columns.filter((c) => core.cond(c.visible, ctx.state));
+// The rows of a table that pass its filter, straight from the state.
+const shownRows = (table) => core.filterRows((table.rows && read(table.rows)) ?? [], shownColumns(table), table.filter && read(table.filter), table.tree);
+
+// From the state, so it also works for a table in a hidden tab.
+function saveCsv(id) {
+  const find = (el) => (el.id === id ? el : (el.children ?? []).reduce((hit, child) => hit ?? find(child), undefined));
+  const table = find(ctx.init.template.root);
+  if (table?.type !== 'table') return console.error('uikit: csv: no table', id);
+  const cols = shownColumns(table);
+  const text = core.csv(shownRows(table), cols, cols.map((c) => T(c.title)), table.tree);
+  const href = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }));
+  const day = new Date().toLocaleDateString('sv'); // 2026-12-22, local time
+  h('a', '', { href, download: `${id}_${day}.csv` }).click();
+  return setTimeout(() => URL.revokeObjectURL(href), 60000); // the browser reads it after the click
 }
 
 // A scope is the list of input checks of one window or dialog. It also carries the scope's
@@ -217,6 +306,9 @@ function takeSecrets(scope) {
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
 const keyLabel = (spec) => (MAC ? spec.replace('Ctrl+', '⌘') : spec);
 const addKey = (scope, spec, fire) => spec && (scope.shortcuts ??= []).push({ spec, fire });
+// "keys" of a window or dialog: keys without a button
+const addKeys = (el, scope) => el.keys?.forEach((k) => addKey(scope, k.key,
+  () => (k.enabled === undefined || core.cond(k.enabled, ctx.state)) && event(el, k.on_key, k.data)));
 
 // Shortcuts: while a dialog is open only its own work.
 document.addEventListener('keydown', (e) => {
@@ -236,6 +328,22 @@ function h(tag, cls, props) {
   if (cls) node.className = cls;
   return Object.assign(node, props);
 }
+
+// While a mouse button is down nothing may move: a message that appears or goes when a field
+// loses the focus, or a change by the application, would pull the button away from under the
+// pointer, and the click would be lost.
+let held = null; // functions waiting for the release
+document.addEventListener('pointerdown', (e) => { if (e.button === 0) held ??= []; }, true);
+for (const type of ['pointerup', 'pointercancel', 'pointermove']) {
+  document.addEventListener(type, (e) => {
+    // a move without a button: the release was not reported (scrollbar)
+    if (!held || (type === 'pointermove' && e.buttons)) return;
+    const waiting = held;
+    held = null;
+    waiting.forEach((f) => setTimeout(f)); // after the click; one by one, so an error stops only its own
+  }, true);
+}
+const onRelease = (f) => (held ? held.push(f) : f());
 
 const controls = new WeakMap(); // wrapper node -> the form control inside it
 
@@ -287,11 +395,18 @@ const ELEMENTS = {
     const body = h('div', `uk-body uk-column uk-gap-m uk-pad-${el.padding ?? 'none'}`);
     const places = { menu: [], toolbar: [], statusbar: [], dialog: [] };
     for (const child of el.children) {
+      if (child.type === 'tray') continue; // native only
       if (places[child.type]) places[child.type].push(render(child, child.type === 'dialog' ? [] : scope));
       else body.append(render(child, scope));
     }
     root.append(...places.menu, ...places.toolbar, body, ...places.statusbar, ...places.dialog);
     bindText(el.title, (v) => { document.title = v; });
+    addKeys(el, scope);
+    if (el.on_blur) {
+      const blur = () => event(el, el.on_blur);
+      window.addEventListener('blur', blur);
+      ctx.cleanup.push(() => window.removeEventListener('blur', blur));
+    }
     return root;
   },
 
@@ -307,7 +422,7 @@ const ELEMENTS = {
   },
 
   tabs(el, scope) {
-    const group = h('wa-tab-group');
+    const group = h('wa-tab-group', el._indexes !== undefined ? 'uk-fit' : '');
     const heads = el.children.map((tab, i) => {
       const head = h('wa-tab', '', { slot: 'nav', panel: `t${i}` });
       bindText(tab.title, (v) => { head.textContent = v; });
@@ -343,7 +458,25 @@ const ELEMENTS = {
   },
 
   split(el, scope) {
-    const split = h('wa-split-panel', '', { position: (el.ratio ?? 0.5) * 100, orientation: el.orientation ?? 'horizontal' });
+    const split = h('wa-split-panel', '', { orientation: el.orientation ?? 'horizontal' });
+    const place = () => {
+      const { ratio } = viewOf(el);
+      split.position = (typeof ratio === 'number' && ratio >= 0.1 && ratio <= 0.9 ? ratio : el.ratio ?? 0.5) * 100;
+    };
+    if (el.view) {
+      watch([core.bindingPath(el.view)], place);
+      const save = () => {
+        const { position } = split;
+        if (!(position > 0 && position < 100)) return; // collapsed: only in this window, Enter opens it again
+        const ratio = Math.round(Math.max(10, Math.min(90, position)) * 10) / 1000;
+        if (position !== start && remember(el, { ratio })) place();
+      };
+      let start; // only what the user moved is kept, not a size the component calculates itself
+      const onDivider = (e) => e.composedPath().includes(split.divider);
+      split.addEventListener('pointerdown', (e) => { if (onDivider(e)) { start = split.position; onRelease(save); } });
+      split.addEventListener('keydown', (e) => { if (onDivider(e)) start = split.position; }, true);
+      split.addEventListener('keyup', (e) => onDivider(e) && save());
+    } else place();
     el.children.forEach((child, i) => {
       const pane = h('div', 'uk-pane', { slot: i ? 'end' : 'start' });
       pane.append(render(child, scope));
@@ -354,7 +487,46 @@ const ELEMENTS = {
 
   text(el) {
     const node = h({ heading: 'h2', subheading: 'h3' }[el.style] ?? 'div', `uk-text uk-text-${el.style ?? 'normal'}`);
+    if (el.align) node.style.textAlign = el.align;
     bindText(el.text, (v) => { node.textContent = v; });
+    return node;
+  },
+
+  // Rebuilt only when the list's length changes; values follow through the normal bindings of
+  // the expanded entries. What the old entries registered (watchers, checks, shortcuts) goes,
+  // including what inner repeats (R3.52) registered since; they hand their drop to ctx.drops.
+  repeat(el, scope) {
+    const node = h('div', `uk-column uk-gap-${el.gap ?? 'm'} uk-pad-${el.padding ?? 'none'}`);
+    const list = core.bindingPath(el.items);
+    let length = -1;
+    let dead = false; // dropped by an outer repeat; refresh() may still call this watcher once
+    let mine = { watchers: [], checks: [], keys: [] };
+    let inner = [];
+    const drop = () => {
+      inner.forEach((d) => d());
+      ctx.watchers = ctx.watchers.filter((w) => !mine.watchers.includes(w));
+      for (const c of mine.checks) if (scope.includes(c)) scope.splice(scope.indexOf(c), 1);
+      if (scope.shortcuts) scope.shortcuts = scope.shortcuts.filter((k) => !mine.keys.includes(k));
+    };
+    ctx.drops?.push(() => { dead = true; drop(); });
+    watch([list], () => {
+      const items = read(el.items);
+      const n = Array.isArray(items) ? items.length : 0;
+      if (dead || n === length) return;
+      length = n;
+      drop();
+      const w0 = ctx.watchers.length;
+      const c0 = scope.length;
+      const k0 = scope.shortcuts?.length ?? 0;
+      const outer = ctx.drops;
+      const a0 = ctx.after.length;
+      ctx.drops = inner = [];
+      node.replaceChildren(...Array.from({ length: n }, (_, i) => render(core.expand(el.children[0], list, i, el._indexes), scope)));
+      ctx.drops = outer;
+      // tables in the entries (R3.56) need their element in the document; at start init runs them
+      if (node.isConnected) ctx.after.splice(a0).forEach((f) => f());
+      mine = { watchers: ctx.watchers.slice(w0), checks: scope.slice(c0), keys: scope.shortcuts?.slice(k0) ?? [] };
+    });
     return node;
   },
 
@@ -362,6 +534,8 @@ const ELEMENTS = {
     const multi = el.kind === 'multiline';
     const ctl = h(multi ? 'wa-textarea' : 'wa-input');
     if (!multi) ctl.type = el.kind === 'datetime' ? 'datetime-local' : el.kind ?? (el.secret ? 'password' : 'text');
+    else if (el.rows) ctl.rows = el.rows;
+    if (el.align) ctl.style.setProperty('--uk-align', el.align); // uikit.css hands it to the inner field
     const error = h('div', 'uk-error', { hidden: true });
     error.setAttribute('role', 'alert');
     const wrap = h('div', 'uk-field');
@@ -383,12 +557,12 @@ const ELEMENTS = {
       return el.kind === 'number' ? (s === '' ? null : Number(s)) : s;
     };
     let own = ''; // message of the field's own validation; wins over the application's error
-    const paint = () => {
+    const paint = () => onRelease(() => {
       const msg = own || (el.error ? T(el.error) : '');
       error.hidden = !msg;
       error.textContent = msg;
       wrap.classList.toggle('uk-invalid', !!msg);
-    };
+    });
     const check = () => {
       const ok = wrap.hidden || ctl.disabled || core.valid(el, value());
       own = ok ? '' : T(el.message ?? MSG.invalid);
@@ -446,6 +620,13 @@ const ELEMENTS = {
     if (el.live) {
       let timer;
       ctl.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(commit, 150); });
+    }
+    if (el.navigates && !multi) {
+      // after the suggestion list's handler: a list that is open takes the arrows first
+      ctl.addEventListener('keydown', (e) => {
+        if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        if (ctx.navs[el.navigates]?.(e.key)) e.preventDefault();
+      });
     }
     if (!multi) {
       ctl.addEventListener('keydown', (e) => {
@@ -506,7 +687,7 @@ const ELEMENTS = {
     // checkVisibility: also false inside a hidden tab or a closed dialog
     const fire = () => {
       if (btn.disabled || !btn.checkVisibility() || (el.validate && !validate(scope))) return;
-      event(el, el.on_click, takeSecrets(scope));
+      click(el, el, takeSecrets(scope));
     };
     btn.addEventListener('click', fire);
     addKey(scope, el.shortcut, fire);
@@ -561,14 +742,125 @@ const ELEMENTS = {
     const keyOf = (row) => row.getData()[key];
     const align = { start: 'left', center: 'center', end: 'right' };
     const size = 100; // rows per request of a paged table
-    const rows = () => (el.rows ? read(el.rows) ?? [] : []).map((r) => ({ ...r }));
+    // copies, Tabulator writes into its row data (children too in a tree table)
+    const rows = () => shownRows(el).map((r) => structuredClone(r));
+    const filtering = () => !!el.filter && core.filtering(read(el.filter)); // then every tree row is open
+    const open = new Set(); // row keys of expanded tree rows (R3.53), kept over new rows
     let tab;
     let ready = false;
     let selected = null;
     let pending = null; // open rows_request: { offset, resolve }
-    let lastSort = JSON.stringify({ key: null, dir: 'none' });
+    let total = 0; // rows of a paged table, loaded or not
+    const NO_SORT = { key: null, dir: 'none' };
+    let lastSort = JSON.stringify(NO_SORT);
 
-    const paint = () => ready && tab.getRows('visible').forEach((r) => r.reformat());
+    const list = () => tab.getRows(el.tree ? 'display' : 'active'); // display: with the open child rows
+    const rowOf = (k) => list().find((r) => keyOf(r) === k);
+
+    // Whatever rebuilds cells waits while a cell is open for editing or the mouse button is down,
+    // otherwise the text being typed or the click would be lost.
+    let editing = null; // the open cell: { row_key, key }
+    const waiting = new Set();
+    const flush = async () => {
+      if (editing || !ready) return;
+      const run = [...waiting];
+      waiting.clear();
+      const cell = node.contains(document.activeElement) && document.activeElement.closest('.uk-live');
+      const row = cell && list().find((r) => r.getElement() === cell.closest('.tabulator-row'));
+      const k = row && keyOf(row);
+      await Promise.all(run.map((f) => f()));
+      // the checkbox or button that had the focus has been replaced: give it to the new one
+      if (!row || !ready || document.activeElement !== document.body) return;
+      const again = rowOf(k)?.getCell(cell.getAttribute('tabulator-field')).getElement().querySelector('input, button');
+      (again ?? node).focus({ preventScroll: true });
+    };
+    const hold = (f) => { waiting.add(f); onRelease(flush); };
+    const reload = () => (el.paged ? tab.setData() : tab.replaceData(rows()));
+    const restore = () => tab.getRows('visible').forEach((r) => r.reformat());
+
+    // Cells never write: they send an event, the application changes the row or leaves it.
+    const known = (k, all) => all.some((r) => r[key] === k || (el.tree && known(k, r.children ?? [])));
+    const edited = (k, c, value) => {
+      if (el.rows && !known(k, read(el.rows) ?? [])) return false; // the row is gone meanwhile
+      event(el, el.on_edit, { row_key: k, key: c.key, value });
+      return true;
+    };
+    const editable = () => el.columns.filter((c) => c.edit === 'text' && (c.visible === undefined || core.cond(c.visible, ctx.state)));
+    const openCell = (row, c) => {
+      const me = { row_key: keyOf(row), key: c.key };
+      if (editing?.row_key === me.row_key && editing.key === me.key) return;
+      editing = me;
+      const box = row.getCell(c.key).getElement();
+      const before = String(row.getData()[c.key] ?? '');
+      const input = h('input', 'uk-cell-input', { value: before });
+      input.setAttribute('aria-label', T(c.title));
+      const finish = (commit, next) => {
+        if (editing !== me) return;
+        editing = null;
+        const text = input.value;
+        const sent = commit && text !== before && edited(me.row_key, c, text);
+        box.textContent = sent ? text : before; // until restore or the application's new rows
+        if (next && (sent || text === before)) openCell(row, next);
+        hold(restore);
+      };
+      input.addEventListener('blur', () => finish(true));
+      input.addEventListener('contextmenu', (e) => e.stopPropagation()); // the browser's own, with "paste"
+      input.addEventListener('keydown', (e) => {
+        // neither the dialog around the table nor Tabulator's own keys (they scroll and take the focus) get these
+        if (['Enter', 'Escape', 'Tab', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) e.stopPropagation();
+        if (e.isComposing || !['Enter', 'Escape', 'Tab'].includes(e.key)) return;
+        if (e.key === 'Tab') {
+          const cols = editable();
+          const next = !e.shiftKey && cols[cols.indexOf(c) + 1];
+          if (next) e.preventDefault();
+          return next && finish(true, next); // otherwise the focus moves on, that commits
+        }
+        e.preventDefault();
+        finish(e.key === 'Enter');
+        node.focus({ preventScroll: true });
+      });
+      me.scrolled = () => input.isConnected || finish(true); // its row was scrolled away
+      box.replaceChildren(input);
+      input.focus();
+      input.select();
+    };
+    const cellFormat = (c) => {
+      if (c.edit === 'checkbox') {
+        return (cell) => {
+          const box = h('input', '', { type: 'checkbox', checked: !!cell.getValue() });
+          box.setAttribute('aria-label', T(c.title));
+          box.addEventListener('change', () => {
+            const value = box.checked;
+            box.checked = !value; // the application's new rows show it
+            edited(keyOf(cell.getRow()), c, value);
+          });
+          return box;
+        };
+      }
+      const show = c.badges && badgeCell(c.badges);
+      if (!c.on_click) return show;
+      return (cell) => {
+        if ((cell.getValue() ?? '') === '') return ''; // an empty cell is no button
+        const btn = h('button', 'uk-cell-button', { type: 'button' });
+        btn.append(show ? show(cell) : String(cell.getValue() ?? ''));
+        btn.setAttribute('aria-label', `${T(c.title)}: ${btn.textContent}`);
+        btn.addEventListener('click', () => event(el, c.on_click, { row_key: keyOf(cell.getRow()), key: c.key }));
+        return btn;
+      };
+    };
+
+    const mark = (row) => {
+      const on = selected !== null && keyOf(row) === selected;
+      row.getElement().classList.toggle('uk-selected', on);
+      row.getElement().setAttribute('aria-selected', String(on));
+    };
+    let marked = null; // the last selected row; 'visible' does not have it once it is scrolled away
+    const paint = () => {
+      if (!ready) return;
+      if (marked?.getElement()) mark(marked);
+      marked = rowOf(selected);
+      tab.getRows('visible').forEach(mark);
+    };
     const select = (k) => {
       if (k === selected) return;
       selected = k;
@@ -581,18 +873,47 @@ const ELEMENTS = {
         selected = read(el.selected) ?? null;
         paint();
         // a row of a paged table that is not loaded yet cannot be reached: the promise fails
-        if (ready && selected !== null) tab.scrollToRow(selected, 'nearest', false).catch(() => {});
+        if (ready && selected !== null && !editing) tab.scrollToRow(selected, 'nearest', false).catch(() => {});
       });
     }
-    if (el.rows) watch([core.bindingPath(el.rows)], () => ready && tab.replaceData(rows()));
+    if (el.rows) watch([el.rows, el.filter].filter(Boolean).map(core.bindingPath), () => hold(reload));
     const conditional = el.columns.filter((c) => c.visible !== undefined);
-    const showColumns = () => ready && conditional.forEach((c) => (core.cond(c.visible, ctx.state) ? tab.showColumn(c.key) : tab.hideColumn(c.key)));
-    if (conditional.length) watch(conditional.flatMap((c) => core.condDeps(c.visible)), showColumns);
+    const showColumns = () => conditional.forEach((c) => (core.cond(c.visible, ctx.state) ? tab.showColumn(c.key) : tab.hideColumn(c.key)));
+    if (conditional.length) watch(conditional.flatMap((c) => core.condDeps(c.visible)), () => {
+      hold(showColumns);
+      if (filtering()) hold(reload); // only visible columns are searched
+    });
+    const widths = () => Object.fromEntries(el.columns.map((c) => [c.key, viewOf(el).widths?.[c.key]])
+      .filter(([, w]) => typeof w === 'number' && w >= 20 && w <= 4000));
+    const widthOf = (c) => widths()[c.key] ?? c.width;
+    const sortOf = () => {
+      const s = viewOf(el).sort;
+      const fits = el.columns.some((c) => c.sortable && c.key === s?.key) && ['asc', 'desc'].includes(s.dir);
+      return fits ? { key: s.key, dir: s.dir } : NO_SORT;
+    };
+    // Changed here, in another window or by the application. on_sort is not sent again.
+    const showView = () => {
+      el.columns.forEach((c) => {
+        const col = tab.getColumn(c.key);
+        const def = col.getDefinition(); // the layout only leaves columns with a width there alone
+        const width = widthOf(c);
+        if (def.width === width) return;
+        def.width = width;
+        if (width) col.setWidth(width);
+      });
+      if (node.offsetWidth) tab.redraw();
+      const sort = sortOf();
+      if (JSON.stringify(sort) === lastSort) return;
+      lastSort = JSON.stringify(sort);
+      if (sort.key === null) tab.clearSort();
+      else tab.setSort(sort.key, sort.dir);
+    };
+    if (el.view) watch([core.bindingPath(el.view)], () => hold(showView));
     // Tabulator calls label/disabled when the menu opens, so texts and conditions are current.
     const menu = (items, k) => items.filter((it) => it.visible === undefined || core.cond(it.visible, ctx.state)).map((it) => (it.separator ? { separator: true } : {
       label: () => document.createTextNode(T(it.text)), // a node, so the text is never parsed as HTML
       disabled: () => it.enabled !== undefined && !core.cond(it.enabled, ctx.state),
-      ...(it.items ? { menu: menu(it.items, k) } : { action: () => event(el, it.on_click, { row_key: k }) }),
+      ...(it.items ? { menu: menu(it.items, k) } : { action: () => click(el, it, { row_key: k }) }),
     }));
     const badgeCell = (map) => (cell) => {
       const box = h('span', 'uk-badges');
@@ -612,19 +933,68 @@ const ELEMENTS = {
       ctx.tables[el.id] = (msg) => {
         if (msg.reset) {
           pending = null;
-          if (ready) tab.setData(); // drop everything, ask again from the top
+          hold(reload); // drop everything, ask again from the top
         } else if (pending?.offset === msg.offset) {
           const { resolve } = pending;
           pending = null;
+          total = msg.total;
           resolve({ last_page: Math.max(1, Math.ceil(msg.total / size)), data: msg.rows });
         }
       };
     }
 
+    // The table for the printer, put behind the one on the screen. Nodes only, no value becomes HTML.
+    const print = () => {
+      if (!ready || !node.checkVisibility()) return undefined; // hidden or in another tab
+      const cols = el.columns.filter((c) => c.visible === undefined || core.cond(c.visible, ctx.state));
+      const line = (tag, fill) => {
+        const tr = h('tr');
+        tr.append(...cols.map((c) => {
+          const td = h(tag);
+          td.style.textAlign = align[c.align] ?? 'left';
+          td.append(fill(c));
+          if (/\S{25}/.test(td.textContent)) td.className = 'uk-long'; // a path or key that must not widen the page
+          return td;
+        }));
+        return tr;
+      };
+      const depth = (row) => { const up = row.getTreeParent(); return up ? depth(up) + 1 : 0; };
+      const all = list();
+      const thead = h('thead');
+      thead.append(line('th', (c) => T(c.title)));
+      const tbody = h('tbody');
+      tbody.append(...all.map((row) => {
+        const data = row.getData();
+        const tr = line('td', (c) => {
+          const v = data[c.key];
+          if (c.edit === 'checkbox') return v ? '☑' : '☐';
+          return c.badges ? badgeCell(c.badges)({ getValue: () => v }) : String(v ?? '');
+        });
+        if (el.tree && tr.firstChild) tr.firstChild.style.paddingInlineStart = `${depth(row) * 1.5 + 0.25}rem`;
+        return tr;
+      }));
+      const table = h('table');
+      table.append(thead, tbody);
+      const box = h('div', 'uk-print');
+      box.style.flex = node.style.flex;
+      box.append(table);
+      if (el.paged && all.length < total) {
+        const n = (v) => v.toLocaleString(document.documentElement.lang);
+        box.append(h('p', '', { textContent: `${n(all.length)} / ${n(total)}` }));
+      }
+      node.after(box);
+      return box;
+    };
+
+    // R3.56: in a repeat entry the table is as tall as its rows, without its own scrollbar.
+    // shortcut: no height property, add one when a long table in an entry needs it.
+    const fit = el._indexes !== undefined;
+    if (fit) node.classList.add('uk-fit');
+    const drops = ctx.drops; // set while a repeat builds its entries; the table goes with its entry
     ctx.after.push(() => {
       tab = new Tabulator(node, {
         index: key,
-        height: '100%',
+        ...(fit ? {} : { height: '100%' }),
         layout: 'fitColumns',
         rowHeight: ctx.init.theme.row_height,
         nestedFieldSeparator: false,
@@ -633,56 +1003,85 @@ const ELEMENTS = {
           field: c.key,
           title: c.key,
           titleFormatter: () => document.createTextNode(T(c.title)), // a node, so the title is never parsed as HTML
-          width: c.width,
+          width: widthOf(c),
           hozAlign: align[c.align],
           headerHozAlign: align[c.align],
           headerSort: !!c.sortable,
           sorter: () => 0, // the application sorts; this only keeps the arrow in the header
-          ...(c.badges ? { formatter: badgeCell(c.badges) } : {}),
+          ...(c.badges || c.on_click || c.edit === 'checkbox' ? { formatter: cellFormat(c) } : {}),
+          ...(c.on_click || c.edit ? { cssClass: c.edit === 'text' ? 'uk-live uk-edit' : 'uk-live' } : {}),
+          ...(c.edit === 'text' ? { cellClick: (_e, cell) => { select(keyOf(cell.getRow())); openCell(cell.getRow(), c); } } : {}),
         })),
-        rowFormatter: (row) => {
-          const on = selected !== null && keyOf(row) === selected;
-          row.getElement().classList.toggle('uk-selected', on);
-          row.getElement().setAttribute('aria-selected', String(on));
-        },
+        rowFormatter: mark,
+        // dataSorting then sends on_sort once, so the application sorts its rows
+        ...(sortOf().key === null ? {} : { initialSort: [{ column: sortOf().key, dir: sortOf().dir }] }),
         ...(el.context_menu
           ? { rowContextMenu: (_e, row) => { select(keyOf(row)); return menu(el.context_menu, keyOf(row)); } }
           : {}),
         ...(el.paged
           ? { ajaxURL: 'rows', ajaxRequestFunc: request, progressiveLoad: 'scroll', paginationSize: size, sortMode: 'remote' }
           : { data: rows() }),
+        ...(el.tree
+          ? { dataTree: true, dataTreeChildField: 'children', dataTreeStartExpanded: (row) => filtering() || open.has(keyOf(row)) }
+          : {}),
       });
+      // not while filtering: afterwards the tree is as it was before
+      tab.on('dataTreeRowExpanded', (row) => filtering() || open.add(keyOf(row)));
+      tab.on('dataTreeRowCollapsed', (row) => filtering() || open.delete(keyOf(row)));
       tab.on('tableBuilt', () => {
         ready = true;
         showColumns();
         if (el.rows) tab.replaceData(rows());
       });
-      tab.on('rowClick', (_e, row) => select(keyOf(row)));
-      tab.on('rowDblClick', (_e, row) => event(el, el.on_activate, { row_key: keyOf(row) }));
+      // cells with a function of their own neither select nor count as a double click
+      tab.on('rowClick', (e, row) => e.target.closest('.uk-live') || select(keyOf(row)));
+      tab.on('rowDblClick', (e, row) => e.target.closest('.uk-live') || event(el, el.on_activate, { row_key: keyOf(row) }));
+      tab.on('scrollVertical', () => editing?.scrolled());
       tab.on('dataSorting', (sorters) => {
         const s = sorters[0];
-        const sort = s ? { key: s.field, dir: s.dir } : { key: null, dir: 'none' };
+        const sort = s ? { key: s.field, dir: s.dir } : NO_SORT;
         if (JSON.stringify(sort) === lastSort) return;
         lastSort = JSON.stringify(sort);
+        remember(el, { sort: s ? sort : undefined });
         event(el, el.on_sort, sort);
       });
+      tab.on('columnResized', (col) => remember(el, { widths: { ...widths(), [col.getField()]: Math.round(col.getWidth()) } }));
       // A table in a hidden tab has no size when it is built.
-      const resized = new ResizeObserver(() => ready && node.offsetWidth && tab.redraw());
+      const redraw = () => { if (node.offsetWidth) tab.redraw(); };
+      const resized = new ResizeObserver(() => hold(redraw));
       resized.observe(node);
-      ctx.cleanup.push(() => { resized.disconnect(); tab.destroy(); });
+      let done = false;
+      const { prints } = ctx;
+      prints.add(print);
+      const off = () => { if (!done) { done = true; ready = false; editing = null; prints.delete(print); resized.disconnect(); tab.destroy(); } };
+      ctx.cleanup.push(off);
+      drops?.push(off);
     });
 
+    // Arrow and page keys move the selection; also from an input with navigates (ctx.navs).
+    const move = (key) => {
+      const page = Math.max(1, Math.floor(node.clientHeight / ctx.init.theme.row_height) - 2); // minus header
+      const step = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page }[key];
+      if (!step || !ready) return false;
+      const all = list();
+      const next = all[Math.max(0, Math.min(all.length - 1, all.findIndex((r) => keyOf(r) === selected) + step))];
+      if (next) {
+        select(keyOf(next));
+        tab.scrollToRow(next, 'nearest', false).catch(() => {});
+      }
+      return true;
+    };
+    if (el.id) ctx.navs[el.id] = move;
     node.addEventListener('keydown', (e) => {
-      if (!ready) return;
+      if (!ready || e.target.closest('.uk-live')) return; // the key belongs to the cell
+      if (e.key === 'F2') {
+        const row = rowOf(selected);
+        const c = editable()[0];
+        if (row && c) tab.scrollToRow(row, 'nearest', false).then(() => openCell(row, c)).catch(() => {});
+        return;
+      }
       if (e.key === 'Enter' && selected !== null) return event(el, el.on_activate, { row_key: selected });
-      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-      if (!step) return;
-      e.preventDefault();
-      const list = tab.getRows('active');
-      const next = list[Math.max(0, Math.min(list.length - 1, list.findIndex((r) => keyOf(r) === selected) + step))];
-      if (!next) return;
-      select(keyOf(next));
-      tab.scrollToRow(next, 'nearest', false).catch(() => {});
+      if (move(e.key)) e.preventDefault();
     });
     return node;
   },
@@ -733,7 +1132,7 @@ const ELEMENTS = {
   menu(el, scope) {
     const bar = h('div', 'uk-menu');
     bar.setAttribute('role', 'menubar');
-    const events = new WeakMap();
+    const entries = new WeakMap();
     // hidden or inside a hidden entry: its shortcut does nothing
     const off = (node) => node.disabled || node.closest('[hidden]');
     const conds = (it, node, shown = node) => {
@@ -747,11 +1146,17 @@ const ELEMENTS = {
       node.append(label);
       bindText(it.text, (v) => { label.data = v; });
       conds(it, node);
+      if (it.checked !== undefined) {
+        node.type = 'checkbox';
+        const show = () => { node.checked = core.cond(it.checked, ctx.state); };
+        watch(core.condDeps(it.checked), show);
+        node.addEventListener('click', () => setTimeout(show)); // the item ticks itself; the state decides
+      }
       if (it.items) node.append(...it.items.map((sub) => Object.assign(entry(sub), { slot: 'submenu' })));
-      else events.set(node, it.on_click);
+      else entries.set(node, it);
       if (it.shortcut) {
         node.append(h('span', '', { slot: 'details', textContent: keyLabel(it.shortcut) }));
-        addKey(scope, it.shortcut, () => !off(node) && event(el, it.on_click));
+        addKey(scope, it.shortcut, () => !off(node) && click(el, it));
       }
       return node;
     };
@@ -761,7 +1166,7 @@ const ELEMENTS = {
       bindText(top.text, (v) => { btn.textContent = v; });
       if (!top.items) {
         conds(top, btn);
-        const fire = () => !off(btn) && event(el, top.on_click);
+        const fire = () => !off(btn) && click(el, top);
         btn.addEventListener('click', fire);
         addKey(scope, top.shortcut, fire);
         bar.append(btn);
@@ -771,7 +1176,7 @@ const ELEMENTS = {
       conds(top, btn, drop); // hiding the whole dropdown also silences the shortcuts inside
       btn.slot = 'trigger';
       drop.append(btn, ...top.items.map(entry));
-      drop.addEventListener('wa-select', (e) => event(el, events.get(e.detail.item)));
+      drop.addEventListener('wa-select', (e) => click(el, entries.get(e.detail.item) ?? {}));
       bar.append(drop);
     }
     return bar;
@@ -779,12 +1184,18 @@ const ELEMENTS = {
 
   dialog(el) {
     const dlg = h('wa-dialog');
+    if (el.width) dlg.style.setProperty('--width', `${el.width}px`); // wa-dialog keeps it within the window
+    if (el.height) {
+      dlg.classList.add('uk-high');
+      dlg.style.setProperty('--uk-height', `${el.height}px`);
+    }
     bindText(el.title, (v) => { dlg.label = v; });
     const body = h('div', 'uk-column uk-gap-m');
     const scope = []; // a dialog validates its own inputs and has its own shortcuts
     scope.open = () => dlg.open;
     ctx.dialogs.push(scope);
     kids(el, body, scope);
+    addKeys(el, scope);
     dlg.append(body);
     watch([core.bindingPath(el.open)], () => {
       dlg.open = !!read(el.open);
@@ -805,10 +1216,10 @@ const ELEMENTS = {
     const canvas = h('canvas');
     canvas.setAttribute('role', 'img');
     node.append(canvas);
-    const c = ctx.colors;
-    const palette = [c.primary, c.danger, c.success, c.warning];
     const pie = el.kind === 'pie';
     const data = () => {
+      const c = ctx.colors;
+      const palette = [c.primary, c.danger, c.success, c.warning];
       const list = read(el.data) ?? [];
       return {
         labels: list.map((r) => r[el.x]),
@@ -821,33 +1232,36 @@ const ELEMENTS = {
         })),
       };
     };
-    const axis = { ticks: { color: c.text_muted }, grid: { color: c.border } };
-    // y_labels: the axis shows exactly the named values, with their text instead of the number.
-    const yAxis = !el.y_labels ? axis : {
-      ...axis,
-      afterBuildTicks: (scale) => { scale.ticks = Object.keys(el.y_labels).map((v) => ({ value: Number(v) })); },
-      ticks: { ...axis.ticks, callback: (v) => T(el.y_labels[v] ?? '') },
+    const options = () => {
+      const c = ctx.colors;
+      const axis = { ticks: { color: c.text_muted }, grid: { color: c.border } };
+      // y_labels: the axis shows exactly the named values, with their text instead of the number.
+      const yAxis = !el.y_labels ? axis : {
+        ...axis,
+        afterBuildTicks: (scale) => { scale.ticks = Object.keys(el.y_labels).map((v) => ({ value: Number(v) })); },
+        ticks: { ...axis.ticks, callback: (v) => T(el.y_labels[v] ?? '') },
+      };
+      return {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: pie ? {} : { x: axis, y: yAxis },
+        plugins: { legend: { labels: { color: c.text } } },
+      };
     };
     let chart;
-    ctx.after.push(() => {
-      chart = new Chart(canvas, {
-        type: el.kind,
-        data: data(),
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          animation: false,
-          scales: pie ? {} : { x: axis, y: yAxis },
-          plugins: { legend: { labels: { color: c.text } } },
-        },
-      });
-      ctx.cleanup.push(() => chart.destroy());
-    });
-    watch([core.bindingPath(el.data)], () => {
+    const draw = () => {
       if (!chart) return;
+      chart.options = options();
       chart.data = data();
       chart.update();
+    };
+    ctx.after.push(() => {
+      chart = new Chart(canvas, { type: el.kind, data: data(), options: options() });
+      ctx.charts.add(draw);
+      ctx.cleanup.push(() => chart.destroy());
     });
+    watch([core.bindingPath(el.data)], draw);
     return node;
   },
 

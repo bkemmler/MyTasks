@@ -12,7 +12,10 @@ connect over WebSocket and speak the protocol in docs/protocol.md.
 
     app.run()
 """
+from __future__ import annotations  # X | None and dict[...] in hints on Python 3.9
+
 import base64
+import collections
 import copy
 import hashlib
 import hmac
@@ -32,11 +35,15 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any, Callable, Collection, Iterable, Iterator, Mapping, Sequence, TypeVar, Union
 from urllib.parse import parse_qs, quote, urlsplit
 
 from . import auth, check
 
 log = logging.getLogger("uikit")
+run_log = logging.getLogger("uikit.run")  # the full log of long runs
+StrPath = Union[str, "os.PathLike[str]"]
+F = TypeVar("F", bound=Callable[..., Any])  # a decorator returns the handler unchanged
 
 PROTOCOL = 1
 WEB_DIR = check.ROOT / "web"
@@ -44,12 +51,16 @@ DEFAULT_THEME = check.ROOT / "themes" / "default.theme.json"
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_MESSAGE = 1 << 20  # renderer messages are small; anything bigger is refused
 MAX_ROWS = 1000
-WRITABLE_PROPS = ("value", "selected", "open")
+WRITABLE_PROPS = ("value", "selected", "open", "view")
+KEEP_MAX = 64 * 1024  # bytes that App.keep saves per user
+KEEP_DELAY = 1  # seconds from a change to its saving
 DOWNLOAD_TTL = 60  # seconds a download link stays valid; the browser fetches it at once
 RESERVED_PATHS = ("/", "/ws", "/login")
 NATIVE_NAME = "uikit-native.exe" if os.name == "nt" else "uikit-native"
 RESERVED_EVENTS = ("uikit.connect", "uikit.disconnect")  # only the library sends them
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
+RUN_LINES = 200  # log lines of a long run kept in the state
+RUN_GRACE = 10  # seconds a cancelled run gets before the application ends without it
 
 
 def _is_me(path):
@@ -57,9 +68,9 @@ def _is_me(path):
     return path == "me" or path.startswith("me.")
 
 
-def find_native():
+def find_native() -> str | None:
     """Path of the native display program or None: UIKIT_NATIVE, then the build folder of
-    this framework, then PATH."""
+    this framework (only in the repo), then PATH (`cargo install` puts it there)."""
     for candidate in (os.environ.get("UIKIT_NATIVE"),
                       check.ROOT / "native" / "target" / "release" / NATIVE_NAME,
                       shutil.which("uikit-native")):
@@ -69,7 +80,7 @@ def find_native():
 
 
 class ProtocolError(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
 
@@ -78,7 +89,7 @@ def _split(path):
     return path.split(".") if path else []
 
 
-def get_path(state, path, default=None):
+def get_path(state: Any, path: str, default: Any = None) -> Any:
     cur = state
     for seg in _split(path):
         if isinstance(cur, dict) and seg in cur:
@@ -90,7 +101,7 @@ def get_path(state, path, default=None):
     return cur
 
 
-def set_path(state, path, value):
+def set_path(state: Any, path: str, value: Any) -> None:
     """Set value at a dot path; missing parent objects are created."""
     segs = _split(path)
     if not segs:
@@ -109,11 +120,16 @@ def set_path(state, path, value):
         cur[segs[-1]] = value
 
 
-def writable_paths(node):
-    """State paths the renderer may change: bindings in value, selected and open, except in
+def writable_paths(node: Any) -> Iterator[str]:
+    """State paths the renderer may change: bindings in value, selected, open and view, except in
     display-only elements (progress)."""
     if isinstance(node, dict):
         if node.get("type") == "progress":
+            return
+        if node.get("type") == "repeat":  # {.x} inside -> "list.*.x", * = index of an existing entry
+            base = ("" if node["items"] == "{.}" else node["items"][1:-1]) + ".*"
+            for p in writable_paths(node["children"]):
+                yield base + ("" if p == "." else p) if p.startswith(".") else p
             return
         for k, v in node.items():
             if k in WRITABLE_PROPS and isinstance(v, str):
@@ -126,7 +142,25 @@ def writable_paths(node):
             yield from writable_paths(v)
 
 
-def remove_path(state, path):
+def may_write(path: object, allowed: Collection[str], state: Any) -> bool:
+    """Is a renderer's change to path allowed? Each * in an allowed path (repeat, one per level)
+    stands for the index of an entry that exists in state."""
+    if not isinstance(path, str):
+        return False
+    segs = _split(path)
+
+    def fits(i, part):
+        if part != "*":
+            return segs[i] == part
+        entries = get_path(state, ".".join(segs[:i]))
+        return (isinstance(entries, list) and re.fullmatch("[0-9]{1,9}", segs[i]) is not None
+                and int(segs[i]) < len(entries))
+
+    return any(len(parts) == len(segs) and all(fits(i, p) for i, p in enumerate(parts))
+               for parts in (a.split(".") for a in allowed))
+
+
+def remove_path(state: Any, path: str) -> None:
     segs = _split(path)
     parent = get_path(state, ".".join(segs[:-1])) if len(segs) > 1 else state
     if isinstance(parent, list) and segs[-1].isdigit() and int(segs[-1]) < len(parent):
@@ -141,9 +175,10 @@ class _Connection:
     def __init__(self, rfile, wfile):
         self.rfile, self.wfile = rfile, wfile
         self.lock = threading.Lock()
-        self.lang = self.renderer = None
+        self.lang = self.renderer = self.geometry = None
         self.ready = False  # hello accepted
         self.sid = self.user = None  # login option: session id and user name
+        self.client = secrets.token_hex(8)  # App.client
 
     def _frame(self, opcode, payload):
         n = len(payload)
@@ -204,6 +239,66 @@ class _Connection:
                 raise ProtocolError("bad_message", "binary frames are not supported")
 
 
+class Run:
+    """One long run, given to the function that App.start_run started. Its methods only take
+    notes; the library sends them to the renderers a few times per second."""
+
+    def __init__(self, area: str) -> None:
+        self._area = area
+        self._cancel = threading.Event()
+        self._lock = threading.Lock()
+        self._lines: collections.deque[dict[str, Any]] = collections.deque(maxlen=RUN_LINES)
+        self._nr = 0
+        self._news: dict[str, Any] = {}
+        self._phase, self._result = "failed", ""
+        self._thread: threading.Thread | None = None
+
+    @property
+    def cancelled(self) -> bool:
+        """True once the user cancelled or the application ends: finish and return soon."""
+        return self._cancel.is_set()
+
+    def progress(self, percent: float | None, status: str | None = None) -> None:
+        """Set the progress bar (0 to 100, None: duration unknown) and, if given, the text."""
+        value = None if percent is None else round(min(100.0, max(0.0, float(percent))), 1)
+        with self._lock:
+            self._news["percent"] = value
+            if status is not None:
+                self._news["status"] = str(status)
+
+    def log(self, text: object) -> None:
+        """Add a line to the log in the window (the last 200 are kept) and to the logger
+        uikit.run. Everybody who sees the window sees it."""
+        run_log.info("%s: %s", self._area, text)
+        with self._lock:
+            self._nr += 1
+            self._lines.append({"nr": self._nr, "line": str(text)})
+            self._news["last"] = self._nr
+
+    def _take(self) -> dict[str, Any]:
+        """What changed since the last call, as state paths."""
+        with self._lock:
+            news, self._news = self._news, {}
+            if "last" in news:
+                news["log"] = list(self._lines)
+        return {f"{self._area}.{key}": value for key, value in news.items()}
+
+    def _work(self, func: Callable[[Run], object]) -> None:
+        try:
+            result = func(self)
+            self._result = "" if result is None else str(result)
+            self._phase = "cancelled" if self.cancelled else "done"
+        except BaseException:  # sys.exit() too; the details may be secret, so only to the log
+            run_log.exception("%s: the run failed", self._area)
+
+
+class _Kept:
+    """One area of App.keep: its file, what is in it, and per user (me.*) or for all."""
+
+    def __init__(self, file: Path, users: bool, text: str, value: Any) -> None:
+        self.file, self.users, self.text, self.value = file, users, text, value
+
+
 class App:
     """One application window: template + state + event handlers.
 
@@ -233,9 +328,12 @@ class App:
     state["me"] holds the defaults each user starts with. Without them "me" is a normal path.
     """
 
-    def __init__(self, template, state=None, theme=None, mode="system", lang=None,
-                 host="127.0.0.1", port=0, token=True, renderer="web", doc=None,
-                 users=None, tls=None, session_idle=8 * 3600, user_header=None, trust_proxy=False):
+    def __init__(self, template: StrPath, state: dict[str, Any] | None = None, theme: StrPath | None = None,
+                 mode: str = "system", lang: str | None = None, host: str = "127.0.0.1", port: int = 0,
+                 token: bool = True, renderer: str = "web", doc: dict[str, Any] | None = None,
+                 users: StrPath | Callable[[str, str], bool] | None = None,
+                 tls: tuple[StrPath, StrPath] | None = None, session_idle: float = 8 * 3600,
+                 user_header: str | None = None, trust_proxy: bool = False) -> None:
         if renderer not in ("web", "native"):
             raise ValueError(f"renderer must be 'web' or 'native', not {renderer!r}")
         if renderer == "native" and (users or tls or user_header):
@@ -268,13 +366,16 @@ class App:
         self._mine, self._langs = {}, {}  # per user: {"me": state}, language
         self._handlers, self._rows, self._routes, self._downloads = {}, {}, {}, {}
         self._conns = set()
+        self._runs: dict[str, Run] = {}  # by area, only while they run
+        self._kept: dict[str, _Kept] = {}  # by path
+        self._keep_timer: threading.Timer | None = None
         self._lock = threading.RLock()
         self._server = None
         self.load(doc)
 
     # ---- template, theme, languages -------------------------------------------------
 
-    def load(self, doc=None):
+    def load(self, doc: dict[str, Any] | None = None) -> None:
         """(Re)read template, theme and language files; raises ValueError if they are invalid.
         doc: use this template (dict) instead of the file, e.g. an unsaved draft; language
         files are still found relative to the template path."""
@@ -282,7 +383,7 @@ class App:
         if doc is None:
             doc = json.loads(self.template_path.read_text(encoding="utf-8"))
         problems = check.check_template(doc, self.template_path.parent, schema, self.renderer, self.state)
-        errors = [p for p in problems if not p.startswith("state:")]
+        errors = [p for p in problems if not p.startswith(("state:", "warning:"))]
         if errors:
             raise ValueError(f"{self.template_path}: " + "; ".join(errors))
         for p in problems:
@@ -320,7 +421,7 @@ class App:
             for conn in list(self._conns) if conns is None else conns:
                 self._send(conn, self._init_message(conn))
 
-    def set_lang(self, lang):
+    def set_lang(self, lang: str) -> None:
         """Switch to this language: inside a handler for the user who caused it (all users
         without login), otherwise for everybody."""
         if lang not in self.i18n:
@@ -332,7 +433,7 @@ class App:
             self._langs[user] = lang
         self._reinit(self._user_conns())
 
-    def set_mode(self, mode):
+    def set_mode(self, mode: str) -> None:
         if mode not in ("light", "dark", "system"):
             raise ValueError("mode must be light, dark or system")
         self.mode = mode
@@ -355,23 +456,28 @@ class App:
             return self.state
         # shortcut: the state of a user stays in memory until the restart; drop it in a
         # uikit.disconnect handler if there are many short-lived users
-        return self._mine.setdefault(user, {"me": copy.deepcopy(self.state.get("me", {}))})
+        if user not in self._mine:
+            self._mine[user] = {"me": copy.deepcopy(self.state.get("me", {}))}
+            for path, kept in self._kept.items():
+                if kept.users and user in kept.value:
+                    set_path(self._mine[user], path, copy.deepcopy(kept.value[user]))
+        return self._mine[user]
 
     def _user_conns(self, user=None):
         """Connections of this user (default: the one who caused the handler); all without."""
         user = user if user is not None else getattr(self._local, "user", None)
         return [c for c in self._conns if c.user == user] if user is not None else list(self._conns)
 
-    def get(self, path, default=None, user=None):
+    def get(self, path: str, default: Any = None, user: str | None = None) -> Any:
         """A state value. me.* is the value of the user who caused the handler, or of user=."""
         with self._lock:
             return get_path(self._store(self._who(user)) if _is_me(path) else self.state, path, default)
 
-    def set(self, path, value, user=None):
+    def set(self, path: str, value: Any, user: str | None = None) -> None:
         """Set a state value and send the change to all renderers (me.*: to that user's)."""
         self.update({path: value}, user)
 
-    def update(self, values, user=None):
+    def update(self, values: Mapping[str, Any], user: str | None = None) -> None:
         """Set several state values in one patch: {path: value, ...}. me.* as in set()."""
         with self._lock:
             who = self._who(user) if any(_is_me(p) for p in values) else None
@@ -379,20 +485,102 @@ class App:
             for path, value in values.items():
                 set_path(self._store(who) if _is_me(path) else self.state, path, value)
                 (mine if _is_me(path) else shared).append({"path": path, "value": value})
+                self._touch(path)
             if shared:
                 self._broadcast({"type": "patch", "ops": shared})
             if mine:
                 self._broadcast({"type": "patch", "ops": mine}, conns=self._user_conns(who))
 
-    def remove(self, path, user=None):
+    def remove(self, path: str, user: str | None = None) -> None:
         with self._lock:
             mine = _is_me(path)
             who = self._who(user) if mine else None
             remove_path(self._store(who) if mine else self.state, path)
+            self._touch(path)
             self._broadcast({"type": "patch", "ops": [{"path": path, "remove": True}]},
                             conns=self._user_conns(who) if mine else None)
 
-    def notify(self, text, level="info", timeout=None):
+    # ---- state kept in a file ---------------------------------------------------------
+
+    def keep(self, path: str, file: StrPath) -> None:
+        """Keep the state below path in a JSON file, e.g. keep("me.view", "view.json"): read
+        now, written shortly after each change and at the end. Call it before run(). With users
+        or user_header a me.* path has one entry per user in the file. A missing file is normal,
+        a broken one is renamed to *.bak; no problem with the file stops the application, it is
+        only logged. At most 64 KB per user; no secrets, the file is plain text."""
+        file, users = Path(file), self._multi and _is_me(path)
+        text, value = "", {}
+        try:
+            text = file.read_text(encoding="utf-8")
+            value = json.loads(text)
+            if users and not isinstance(value, dict):
+                raise ValueError("not an object with one entry per user")
+        except FileNotFoundError:
+            pass
+        except OSError as e:  # do not write either: that could destroy what is in it
+            log.error("%s cannot be read, %s is not kept: %s", file, path, e)
+            return
+        except ValueError as e:
+            log.error("%s is broken, renamed to %s.bak: %s", file, file.name, e)
+            text, value = "", {}
+            try:
+                os.replace(file, f"{file}.bak")
+            except OSError as e2:
+                log.error("%s cannot be renamed, %s is not kept: %s", file, path, e2)
+                return
+        with self._lock:
+            if text and not users:
+                self.update({path: value})
+            self._kept[path] = _Kept(file, users, text, value)
+
+    def _touch(self, path):
+        """path changed: save soon if it is kept."""
+        if self._keep_timer is None and any(f"{path}.".startswith(f"{k}.") or k.startswith(f"{path}.")
+                                            for k in self._kept):
+            self._keep_timer = threading.Timer(KEEP_DELAY, self._save_kept)
+            self._keep_timer.daemon = True
+            self._keep_timer.start()
+
+    def _save_kept(self):
+        with self._lock:
+            if self._keep_timer:
+                self._keep_timer.cancel()
+                self._keep_timer = None
+            for path, kept in self._kept.items():
+                try:
+                    self._save(path, kept)
+                except (OSError, TypeError, ValueError) as e:  # not JSON: a value the application set
+                    log.error("%s not saved to %s: %s", path, kept.file, e)
+
+    def _save(self, path, kept):
+        def fits(value, who):
+            size = len(json.dumps(value))
+            if size > KEEP_MAX:
+                log.error("%s%s not saved: %s bytes, at most %s", path, who, size, KEEP_MAX)
+            return size <= KEEP_MAX
+
+        if kept.users:
+            default = get_path(self.state, path)
+            for user, store in self._mine.items():
+                value = get_path(store, path)
+                # a user who changed nothing gets no entry, so that new defaults still reach them
+                if (user in kept.value or value != default) and fits(value, f" of {user}"):
+                    kept.value[user] = copy.deepcopy(value)
+            value = kept.value
+            if not value and not kept.text:
+                return
+        else:
+            value = get_path(self.state, path)
+            if (value is None and not kept.text) or not fits(value, ""):
+                return
+        text = json.dumps(value, indent=1)  # ASCII: half a surrogate pair from a renderer cannot stop the saving
+        if text != kept.text:
+            temp = Path(f"{kept.file}.tmp")
+            temp.write_text(text, encoding="utf-8")
+            os.replace(temp, kept.file)  # whole or not at all
+            kept.text = text
+
+    def notify(self, text: str, level: str = "info", timeout: float | None = None) -> None:
         """Show a short message (toast): inside a handler to the user who caused it (all
         windows without login), otherwise in all renderers."""
         msg = {"type": "notify", "level": level, "text": text}
@@ -400,7 +588,7 @@ class App:
             msg["timeout"] = timeout
         self._broadcast(msg, conns=self._user_conns())
 
-    def refresh_rows(self, table_id):
+    def refresh_rows(self, table_id: str) -> None:
         """Tell renderers that the rows of a paged table changed; they request them again.
         Inside a handler only those of the user who caused it (all without login)."""
         self._broadcast({"type": "rows", "id": table_id, "reset": True, "offset": 0, "total": 0, "rows": []},
@@ -411,14 +599,26 @@ class App:
         conn = getattr(self._local, "conn", None)
         return [conn] if conn in self._conns else list(self._conns)
 
-    def focus(self, element_id):
+    def focus(self, element_id: str) -> None:
         """Put the keyboard focus on the element with this id (native: input fields only).
         Inside a handler only in the window that caused the event, otherwise in all."""
         with self._lock:
             for conn in self._targets():
                 self._send(conn, {"type": "focus", "id": element_id})
 
-    def download(self, data, name, mime=None):
+    def logout(self, name: str) -> int:
+        """End all sessions of user name at once (after deleting or locking the user or
+        resetting the password); the user's open windows get logged_out. Returns the number
+        of sessions ended; 0 without the login option."""
+        if not self.login:
+            return 0
+        sids = set(self.login.end(name))
+        with self._lock:
+            for conn in [c for c in self._conns if c.sid in sids]:
+                self._kick(conn)
+        return len(sids)
+
+    def download(self, data: bytes | str, name: str, mime: str | None = None) -> None:
         """Let the browser save data (bytes, or str as UTF-8) as file name. Inside a handler
         only the browser that caused the event, otherwise all. Web renderer only: for the
         native program a warning is logged and nothing happens. The link works once, for
@@ -437,7 +637,23 @@ class App:
                 self._downloads[key] = (name, mime, data, now + DOWNLOAD_TTL, conn.sid or conn.user)
                 self._send(conn, {"type": "download", "url": f"/download/{key}", "name": name})
 
-    def choose_file(self, event, mode="open", filters=None, name=None):
+    def post_message(self, data: Mapping[str, Any]) -> None:
+        """Hand a JSON object to the scripts in the page (window.postMessage), e.g. a browser
+        extension. Only inside a handler and only to the window that caused the event. Needs
+        on_message in the template's window; every script in that page can read it. Web renderer
+        only: for the native program a warning is logged."""
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            raise RuntimeError("post_message works only inside a handler")
+        if conn.renderer != "web":
+            log.warning("post_message: the %s renderer has no page", conn.renderer)
+            return
+        with self._lock:
+            if conn in self._conns:
+                self._send(conn, {"type": "message", "data": dict(data)})
+
+    def choose_file(self, event: str, mode: str = "open", filters: Mapping[str, str] | None = None,
+                    name: str | None = None) -> None:
         """Let the user pick a file or folder in the native file dialog. The answer comes as
         event `event` with {"path": "..."}, or {"path": None} if the user cancelled.
         mode: "open", "save" or "folder". filters: {"Tax case": "*.estcase"}; name: suggested
@@ -455,31 +671,125 @@ class App:
                     continue
                 self._send(conn, msg)
 
+    def window(self, visible: bool | None = None, focus: bool | None = None,
+               position: Sequence[float] | str | None = None, size: Sequence[float] | None = None,
+               on_top: bool | None = None, maximized: bool | None = None) -> None:
+        """Control the native window; only the given arguments change. visible: show or hide
+        (a hidden window keeps its connection); focus=True: bring it to the front; position:
+        (x, y) or "pointer" (at the mouse, X11 only); size: (width, height); on_top: keep
+        above other windows; maximized: maximize or restore (size is applied first, so
+        restoring in the same call may undo it: call size separately). The window is kept on the screen. On Wayland position, "pointer"
+        and focus have no effect (the program logs it once). Inside a handler only the window
+        that caused the event, otherwise all. The web renderer ignores it (nothing is sent)."""
+        def pair(name, v):
+            if not (isinstance(v, (list, tuple)) and len(v) == 2 and all(isinstance(n, (int, float)) for n in v)):
+                raise ValueError(f"{name} must be two numbers, not {v!r}")
+            return list(v)
+        msg = {"type": "window"}
+        for name, v in (("visible", visible), ("focus", focus), ("on_top", on_top), ("maximized", maximized)):
+            if v is not None:
+                if not isinstance(v, bool):
+                    raise ValueError(f"{name} must be True or False, not {v!r}")
+                msg[name] = v
+        if position is not None:
+            msg["position"] = "pointer" if position == "pointer" else pair("position", position)
+        if size is not None:
+            msg["size"] = pair("size", size)
+        with self._lock:
+            for conn in self._targets():
+                if conn.renderer == "native":
+                    self._send(conn, msg)
+
+    # ---- long runs ------------------------------------------------------------------
+
+    def start_run(self, area: str, func: Callable[[Run], object]) -> bool:
+        """Run func(run) in the background and show it in the state below area: running, phase
+        (running, cancelling, done, cancelled, failed), percent, status, log (the last 200
+        lines, {"nr", "line"}), last (nr of the newest) and result (what func returned, as
+        text). Returns False and does nothing if a run in this area is still going. An
+        exception ends in phase failed; its details are only in the application log. All users
+        see the run."""
+        if not area or _is_me(area):
+            raise ValueError("area must be a shared state path, not me.*")
+        with self._lock:
+            if area in self._runs:
+                return False
+            run = Run(area)
+            self.update({f"{area}.{key}": value for key, value in {
+                "running": True, "phase": "running", "percent": None, "status": "", "log": [], "last": None,
+                "result": ""}.items()})
+            run._thread = threading.Thread(target=run._work, args=(func,), daemon=True, name=f"uikit-run-{area}")
+            run._thread.start()
+            self._runs[area] = run
+        threading.Thread(target=self._watch, args=(run,), daemon=True, name="uikit-run-watch").start()
+        return True
+
+    def _watch(self, run):
+        """Send what the run noted, in batches: a fast loop must not flood the renderers."""
+        while run._thread.is_alive():
+            run._thread.join(0.1)
+            news = run._take()
+            if news:
+                self.update(news)
+        with self._lock:
+            del self._runs[run._area]
+            self.update(run._take())
+            # without a number the bar would go on moving after the end
+            percent = 100 if run._phase == "done" else self.get(f"{run._area}.percent") or 0
+            self.update({f"{run._area}.{key}": value for key, value in {
+                "running": False, "phase": run._phase, "percent": percent, "result": run._result}.items()})
+
+    def cancel_run(self, area: str) -> bool:
+        """Ask the run in this area to stop: run.cancelled becomes True, the phase cancelling
+        until its function returns. Returns False if nothing runs there."""
+        with self._lock:
+            run = self._runs.get(area)
+            if run and not run.cancelled:
+                run._cancel.set()
+                self.set(f"{area}.phase", "cancelling")
+            return run is not None
+
+    def _end_runs(self):
+        """Cancel all runs and wait for them, at most RUN_GRACE seconds."""
+        deadline = time.monotonic() + RUN_GRACE
+        while True:
+            with self._lock:  # a run may end the application itself: do not wait for that one
+                areas = [a for a, run in self._runs.items() if run._thread is not threading.current_thread()]
+            if not areas:
+                return
+            if time.monotonic() > deadline:
+                log.warning("ending without waiting longer for: %s", ", ".join(areas))
+                return
+            for area in areas:
+                self.cancel_run(area)
+            time.sleep(0.05)
+
     # ---- handlers -------------------------------------------------------------------
 
-    def on(self, name):
+    def on(self, name: str) -> Callable[[F], F]:
         """Decorator: handler(data) for an event name from the template. "*" catches the rest;
         that handler is called as handler(name, data). Reserved, never reaching "*":
         "uikit.connect" when a window is connected and has its first picture, "uikit.disconnect"
         when it closes its connection, both with {"renderer": "web"|"native", "user": name or
-        None}; app.user is set, so app.set("me.role", ...) there reaches that user only.
+        None}; the native program adds "geometry" {x, y, width, height} to "uikit.connect"
+        (the window's on_close has it too). app.user is set, so app.set("me.role", ...) there reaches that user only.
         Events from buttons and on_submit carry
         the content of secret inputs of the same window or dialog in data["secrets"][id];
         never log or store them."""
-        def register(func):
+        def register(func: F) -> F:
             self._handlers[name] = func
             return func
         return register
 
-    def rows(self, table_id):
+    def rows(self, table_id: str) -> Callable[[F], F]:
         """Decorator: provider(offset, count, sort) -> (total, rows) for a paged table.
         sort is None or {"key": ..., "dir": "asc"|"desc"}."""
-        def register(func):
+        def register(func: F) -> F:
             self._rows[table_id] = func
             return func
         return register
 
-    def route(self, path, methods=("GET",), public=False):
+    def route(self, path: str, methods: Iterable[str] = ("GET",), public: bool = False) -> Callable[[F], F]:
         """Decorator: handler(request) for an own HTTP path beside the window, e.g. a health
         check or a JSON API. Exact path, no placeholders; the paths of the framework (/, /ws,
         /login, /download/..., files of the web renderer) cannot be taken.
@@ -493,7 +803,7 @@ class App:
                 or "?" in path or "#" in path or (WEB_DIR / rel).exists()):
             raise ValueError(f"route {path!r} is reserved by the framework or not a plain path")
 
-        def register(func):
+        def register(func: F) -> F:
             self._routes[path] = (func, tuple(m.upper() for m in methods), public)
             return func
         return register
@@ -501,10 +811,17 @@ class App:
     # ---- connections ----------------------------------------------------------------
 
     @property
-    def user(self):
+    def user(self) -> str | None:
         """Inside a handler or rows provider: name of the logged-in user who caused the call.
         None without the login option or outside a handler."""
         return getattr(self._local, "user", None)
+
+    @property
+    def client(self) -> str | None:
+        """Inside a handler or rows provider: random id of the connection that caused the call,
+        the same from uikit.connect to uikit.disconnect; a new one after a reconnect. None
+        outside a handler. It says which window it is, not who sits there."""
+        return getattr(getattr(self._local, "conn", None), "client", None)
 
     def _alive(self, conn, touch=False):
         return not self.login or self.login.user(conn.sid, touch) is not None
@@ -544,6 +861,7 @@ class App:
             raise ProtocolError("bad_token", "access token missing or wrong")
         conn.lang = msg.get("lang") if isinstance(msg.get("lang"), str) else None
         conn.renderer = msg.get("renderer")
+        conn.geometry = msg.get("geometry") if isinstance(msg.get("geometry"), dict) else None
         with self._lock:  # init and registration together, so that no patch is lost in between
             conn.send(self._init_message(conn))
             conn.ready = True
@@ -554,11 +872,12 @@ class App:
         kind = msg["type"]
         if kind == "change":
             path = msg.get("path")
-            if path not in self._writable or "value" not in msg:
-                raise ProtocolError("bad_message", f"change to {path!r} is not allowed by the template")
-            mine = _is_me(path)
+            mine = isinstance(path, str) and _is_me(path)
             with self._lock:
+                if not may_write(path, self._writable, self._store(conn.user) if mine else self.state) or "value" not in msg:
+                    raise ProtocolError("bad_message", f"change to {path!r} is not allowed by the template")
                 set_path(self._store(conn.user) if mine else self.state, path, msg["value"])
+                self._touch(path)
                 self._broadcast({"type": "patch", "ops": [{"path": path, "value": msg["value"]}]}, skip=conn,
                                 conns=self._user_conns(conn.user) if mine else None)
         elif kind == "event":
@@ -618,7 +937,10 @@ class App:
                         self._dispatch(conn, msg)
                     else:
                         self._hello(conn, msg)
-                        self._reserved("uikit.connect", {"renderer": conn.renderer, "user": conn.user})
+                        data = {"renderer": conn.renderer, "user": conn.user}
+                        if conn.geometry:  # native: where the window is, to restore it later
+                            data["geometry"] = conn.geometry
+                        self._reserved("uikit.connect", data)
                 except ProtocolError as e:
                     log.warning("protocol error %s: %s", e.code, e)
                     conn.send({"type": "error", "code": e.code, "message": str(e)})
@@ -643,7 +965,7 @@ class App:
 
     # ---- server ---------------------------------------------------------------------
 
-    def start(self):
+    def start(self) -> str:
         """Start listening in a background thread; returns the URL (without token)."""
         app = self
 
@@ -841,11 +1163,11 @@ class App:
         return self.url
 
     @property
-    def url(self):
+    def url(self) -> str:
         host = f"[{self.host}]" if ":" in self.host else self.host
         return f"{'https' if self.tls else 'http'}://{host}:{self.port}/"
 
-    def open_native(self, on_exit=None):
+    def open_native(self, on_exit: Callable[[], object] | None = None) -> subprocess.Popen[bytes]:
         """Open this application in the native display program (start() must have run).
         on_exit is called when that window ends. Raises RuntimeError if the program is missing."""
         exe = find_native()
@@ -864,7 +1186,7 @@ class App:
         threading.Thread(target=wait, daemon=True, name="uikit-native").start()
         return proc
 
-    def run(self, open_browser=True):
+    def run(self, open_browser: bool = True) -> None:
         """Start, open the browser or the native window (local use) and block until close(),
         Ctrl+C or, with the native renderer, until its window is closed."""
         self._stop = threading.Event()
@@ -881,13 +1203,16 @@ class App:
         finally:
             self.close()
 
-    def close(self):
-        """End the session: tell the renderers and stop listening."""
+    def close(self) -> None:
+        """End the session: cancel long runs (waits up to 10 s for them), tell the renderers
+        and stop listening."""
+        self._end_runs()
         self._broadcast({"type": "close"})
         if self._server:
             self._server.shutdown()
             self._server.server_close()
             self._server = None
             log.info("stopped")
+        self._save_kept()
         if getattr(self, "_stop", None):
             self._stop.set()

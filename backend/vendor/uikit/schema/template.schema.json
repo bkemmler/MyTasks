@@ -20,7 +20,7 @@
   "$defs": {
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
     "event": { "type": "string", "pattern": "^[a-z][a-z0-9_.]*$", "description": "Event name sent to the application. The template contains no logic." },
-    "binding": { "type": "string", "pattern": "^\\{[A-Za-z_][A-Za-z0-9_.]*\\}$", "description": "Path into the application state, e.g. {filter.text}." },
+    "binding": { "type": "string", "pattern": "^\\{(\\.|\\.?[A-Za-z_][A-Za-z0-9_.]*)\\}$", "description": "Path into the application state, e.g. {filter.text}. Inside repeat, {.name} and {.} refer to the entry." },
     "text": { "type": "string", "description": "Literal text, @key for a translation, {path} placeholders allowed in both." },
     "tooltip": { "$ref": "#/$defs/text", "description": "Hint shown on hover. The native program shows it on button, checkbox and switch only." },
     "shortcut": {
@@ -28,19 +28,38 @@
       "description": "Key that triggers the click, e.g. Ctrl+S (Cmd on macOS). Order Ctrl, Alt, Shift; a key without modifier only F1-F12 and Delete; Esc is reserved.",
       "pattern": "^((Ctrl\\+)?(Alt\\+)?(Shift\\+)?(F([1-9]|1[0-2])|Delete)|(Ctrl\\+(Alt\\+)?|Alt\\+)(Shift\\+)?([A-Z0-9]|Enter|F([1-9]|1[0-2])|Delete))$"
     },
+    "keys": {
+      "type": "array",
+      "description": "Keys without a button. While a dialog is open only the dialog's keys work. Ctrl+N, Ctrl+T, Ctrl+W and Ctrl+Tab stay with the browser and never arrive in the web.",
+      "items": {
+        "type": "object",
+        "required": ["key", "on_key"],
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Like shortcut, plus Escape, ArrowUp/Down/Left/Right, PageUp, PageDown (with or without modifier) and Tab (with modifier). Order Ctrl, Alt, Shift.",
+            "pattern": "^((Ctrl\\+)?(Alt\\+)?(Shift\\+)?(F([1-9]|1[0-2])|Delete|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|PageUp|PageDown)|(Ctrl\\+(Alt\\+)?|Alt\\+)(Shift\\+)?([A-Z0-9]|Enter|Tab))$"
+          },
+          "on_key": { "$ref": "#/$defs/event" },
+          "data": { "type": "object", "description": "Sent unchanged as the event's data, e.g. { \"slot\": 1 }." },
+          "enabled": { "$ref": "#/$defs/condition" }
+        }
+      }
+    },
     "gap": { "enum": ["none", "s", "m", "l"] },
     "grow": { "type": "number", "minimum": 0, "description": "Share of free space inside row/column. No effect inside a grid." },
     "condition": {
       "description": "true/false, {path} (truthy), {!path} (falsy) or a comparison.",
       "anyOf": [
         { "type": "boolean" },
-        { "type": "string", "pattern": "^\\{!?[A-Za-z_][A-Za-z0-9_.]*\\}$" },
+        { "type": "string", "pattern": "^\\{!?(\\.|\\.?[A-Za-z_][A-Za-z0-9_.]*)\\}$" },
         {
           "type": "object",
           "required": ["path"],
           "additionalProperties": false,
           "properties": {
-            "path": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$" },
+            "path": { "type": "string", "pattern": "^(\\.|\\.?[A-Za-z_][A-Za-z0-9_.]*)$" },
             "eq": {},
             "ne": {}
           }
@@ -72,13 +91,15 @@
         { "$ref": "#/$defs/el_chart" },
         { "$ref": "#/$defs/el_richtext" },
         { "$ref": "#/$defs/el_embed" },
-        { "$ref": "#/$defs/el_image" }
+        { "$ref": "#/$defs/el_image" },
+        { "$ref": "#/$defs/el_tray" },
+        { "$ref": "#/$defs/el_repeat" }
       ]
     },
 
     "el_window": {
       "type": "object",
-      "description": "Root element. menu, toolbar, statusbar and dialog are only allowed as its direct children.",
+      "description": "Root element. menu, toolbar, statusbar, dialog and tray are only allowed as its direct children.",
       "required": ["type", "title", "children"],
       "additionalProperties": false,
       "properties": {
@@ -86,6 +107,11 @@
         "id": { "$ref": "#/$defs/id" },
         "title": { "$ref": "#/$defs/text" },
         "padding": { "$ref": "#/$defs/gap" },
+        "keys": { "$ref": "#/$defs/keys" },
+        "hidden": { "type": "boolean", "description": "Native: the window starts invisible until the application calls app.window(visible=True). The web ignores it." },
+        "on_blur": { "$ref": "#/$defs/event", "description": "The window lost the keyboard focus (another window was chosen). No data." },
+        "on_close": { "$ref": "#/$defs/event", "description": "Native: the close button no longer ends the program; this event is sent with data.geometry and the application decides (e.g. hide the window). The web ignores it." },
+        "on_message": { "$ref": "#/$defs/event", "description": "Web: a script in the page, e.g. a browser extension, sent a JSON object with window.postMessage; it is the event's data, unchanged. Any script in the page can do that, so do not trust it. Also allows the application to answer (post_message). The native program ignores it." },
         "children": { "$ref": "#/$defs/children" }
       }
     },
@@ -175,6 +201,7 @@
         "grow": { "$ref": "#/$defs/grow" },
         "orientation": { "enum": ["horizontal", "vertical"] },
         "ratio": { "type": "number", "minimum": 0.1, "maximum": 0.9 },
+        "view": { "$ref": "#/$defs/binding", "description": "Where the renderer keeps what the user changed: {\"ratio\": 0.35}. Missing or invalid: ratio applies. Not inside repeat." },
         "children": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/$defs/element" } }
       }
     },
@@ -189,7 +216,24 @@
         "grow": { "$ref": "#/$defs/grow" },
         "text": { "$ref": "#/$defs/text" },
         "tooltip": { "$ref": "#/$defs/tooltip" },
-        "style": { "enum": ["normal", "heading", "subheading", "muted", "mono"] }
+        "style": { "enum": ["normal", "heading", "subheading", "muted", "mono"] },
+        "align": { "enum": ["start", "center", "end"], "description": "Text alignment, e.g. end for amounts." }
+      }
+    },
+    "el_repeat": {
+      "type": "object",
+      "description": "Draws its one child once per entry of the list in items, one below the other. Inside, {.name} and {.} refer to the innermost entry, and events get data.index (innermost) and data.indexes (all levels, outer first). Rebuilt only when the list's length changes. Allowed inside: row, column, grid, text, input (not secret), select, checkbox, switch, button, stat, progress, image, repeat (its items then usually {.list}), table (rows usually {.list}, not paged; as tall as its rows), tabs (bind value to {.tab} so the open tab survives length changes). A dialog stays outside: a button in the entry sends data.index, the app copies the entry and opens one shared dialog.",
+      "required": ["type", "items", "children"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "repeat" },
+        "id": { "$ref": "#/$defs/id" },
+        "visible": { "$ref": "#/$defs/condition" },
+        "grow": { "$ref": "#/$defs/grow" },
+        "gap": { "$ref": "#/$defs/gap" },
+        "padding": { "$ref": "#/$defs/gap" },
+        "items": { "$ref": "#/$defs/binding", "description": "The list, e.g. {case.children}." },
+        "children": { "type": "array", "minItems": 1, "maxItems": 1, "items": { "$ref": "#/$defs/element" } }
       }
     },
     "el_input": {
@@ -206,6 +250,8 @@
         "label": { "$ref": "#/$defs/text" },
         "value": { "$ref": "#/$defs/binding" },
         "kind": { "enum": ["text", "number", "password", "date", "time", "datetime", "multiline"], "description": "date: YYYY-MM-DD, time: HH:MM, datetime: YYYY-MM-DDTHH:MM (local time) as string in the state." },
+        "align": { "enum": ["start", "center", "end"], "description": "Alignment of the text in the field, e.g. end for amounts." },
+        "rows": { "type": "integer", "minimum": 1, "maximum": 30, "description": "Visible lines of a multiline input; only with kind multiline." },
         "placeholder": { "$ref": "#/$defs/text" },
         "required": { "type": "boolean" },
         "min": { "type": "number" },
@@ -221,7 +267,8 @@
         "secret": { "type": "boolean", "description": "Content never goes into the state: it is sent only as data.secrets.<id> with the button, on_submit or default-button events of the same window or dialog, then the field is cleared (also when the dialog closes). Needs id; value, live and on_change are not allowed." },
         "on_change": { "$ref": "#/$defs/event" },
         "on_submit": { "$ref": "#/$defs/event" },
-        "on_focus": { "$ref": "#/$defs/event", "description": "The field got the keyboard focus. No data." }
+        "on_focus": { "$ref": "#/$defs/event", "description": "The field got the keyboard focus. No data." },
+        "navigates": { "$ref": "#/$defs/id", "description": "id of a table: ArrowUp/ArrowDown and PageUp/PageDown in this single-line field move the table's selection, the focus stays in the field. Enter stays on_submit." }
       }
     },
     "el_select": {
@@ -294,7 +341,8 @@
     },
     "el_button": {
       "type": "object",
-      "required": ["type", "text", "on_click"],
+      "description": "Needs on_click or csv.",
+      "required": ["type", "text"],
       "additionalProperties": false,
       "properties": {
         "type": { "const": "button" },
@@ -308,6 +356,7 @@
         "default": { "type": "boolean", "description": "In a dialog: Enter in a single-line field of the dialog clicks this button (unless the field has on_submit)." },
         "shortcut": { "$ref": "#/$defs/shortcut" },
         "tooltip": { "$ref": "#/$defs/tooltip" },
+        "csv": { "$ref": "#/$defs/id", "description": "Id of a table: a click saves what the table shows (filtered rows, visible columns) as a CSV file. Not for paged tables." },
         "on_click": { "$ref": "#/$defs/event" }
       }
     },
@@ -349,7 +398,7 @@
     },
     "el_table": {
       "type": "object",
-      "description": "Text cells (web: optionally coloured badges), single row selection. With paged: true the renderer fetches rows on demand (protocol: rows_request/rows) and the element needs an id; rows is then not used.",
+      "description": "Text cells, coloured badges, buttons or editable cells per column; single row selection. With paged: true the renderer fetches rows on demand (protocol: rows_request/rows) and the element needs an id; rows is then not used.",
       "required": ["type", "columns"],
       "additionalProperties": false,
       "properties": {
@@ -360,8 +409,11 @@
         "grow": { "$ref": "#/$defs/grow" },
         "rows": { "$ref": "#/$defs/binding" },
         "paged": { "type": "boolean" },
+        "tree": { "type": "boolean", "description": "Rows may have children (a list of rows); the first column is indented and has an expand toggle. Collapsed at start. row_key must be unique over all levels. Not with paged." },
         "row_key": { "type": "string", "description": "Field that identifies a row. Default: id." },
         "selected": { "$ref": "#/$defs/binding", "description": "row_key value of the selected row." },
+        "filter": { "$ref": "#/$defs/binding", "description": "Search text, usually the value of an input. Only rows in which every word occurs in some visible column are shown; upper and lower case are the same. Not with paged." },
+        "view": { "$ref": "#/$defs/binding", "description": "Where the renderer keeps what the user changed: {\"widths\": {column key: pixels}, \"sort\": {\"key\": ..., \"dir\": \"asc\"|\"desc\"}}. Missing, invalid or outdated entries: the template applies. With a remembered sort the renderer sends on_sort once after building. Not inside repeat." },
         "columns": {
           "type": "array",
           "minItems": 1,
@@ -375,18 +427,21 @@
               "width": { "type": "integer", "minimum": 20 },
               "align": { "enum": ["start", "center", "end"] },
               "sortable": { "type": "boolean" },
-              "visible": { "$ref": "#/$defs/condition", "description": "Shows or hides the column. Web renderer only, the native program always shows it." },
+              "visible": { "$ref": "#/$defs/condition", "description": "Shows or hides the column." },
               "badges": {
                 "type": "object",
-                "description": "Cell value -> colour. The cell is shown as a badge; a list cell gives one badge per entry, values without an entry are neutral. Web renderer only, the native program shows plain text.",
+                "description": "Cell value -> colour. The cell is shown as a badge; a list cell gives one badge per entry, values without an entry are neutral.",
                 "additionalProperties": { "enum": ["neutral", "primary", "success", "warning", "danger"] }
-              }
+              },
+              "edit": { "enum": ["checkbox", "text"], "description": "The cells of this column can be changed; the table needs on_edit. Not with badges or on_click." },
+              "on_click": { "$ref": "#/$defs/event", "description": "The cell is a button; data {row_key, key}. Does not select the row." }
             }
           }
         },
         "on_select": { "$ref": "#/$defs/event" },
         "on_activate": { "$ref": "#/$defs/event", "description": "Double click or Enter on a row." },
         "on_sort": { "$ref": "#/$defs/event", "description": "Sorting is done by the application." },
+        "on_edit": { "$ref": "#/$defs/event", "description": "A cell of a column with edit was changed; data {row_key, key, value}. The cell writes nothing, the application changes the row or leaves it." },
         "context_menu": {
           "type": "array",
           "minItems": 1,
@@ -414,7 +469,7 @@
       }
     },
     "menu_item": {
-      "description": "Either a separator or an entry; an entry has on_click or a submenu in items.",
+      "description": "Either a separator or an entry; an entry has on_click, csv or a submenu in items.",
       "anyOf": [
         {
           "type": "object",
@@ -430,7 +485,9 @@
             "text": { "$ref": "#/$defs/text" },
             "visible": { "$ref": "#/$defs/condition", "description": "Hides the entry, e.g. { \"path\": \"me.role\", \"eq\": \"admin\" }. A hidden entry's shortcut does nothing." },
             "enabled": { "$ref": "#/$defs/condition" },
+            "checked": { "$ref": "#/$defs/condition", "description": "Shows a check mark, e.g. \"{settings.paused}\". Clicking sends on_click; the application changes the state." },
             "shortcut": { "$ref": "#/$defs/shortcut" },
+            "csv": { "$ref": "#/$defs/id", "description": "Id of a table to save as a CSV file, like csv of a button." },
             "on_click": { "$ref": "#/$defs/event" },
             "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/menu_item" } }
           }
@@ -469,8 +526,28 @@
         "id": { "$ref": "#/$defs/id" },
         "title": { "$ref": "#/$defs/text" },
         "open": { "$ref": "#/$defs/binding" },
+        "width": { "type": "integer", "minimum": 200, "description": "Width in pixels, at most the window width. Without it the renderer's default width." },
+        "height": { "type": "integer", "minimum": 150, "description": "Height in pixels including the title, at most the window height; the content scrolls or, with grow, fills it. Without it as high as the content." },
         "on_close": { "$ref": "#/$defs/event" },
+        "keys": { "$ref": "#/$defs/keys", "description": "Keys of this dialog while it is open; Escape closes the dialog and is not allowed here." },
         "children": { "$ref": "#/$defs/children" }
+      }
+    },
+    "el_tray": {
+      "type": "object",
+      "description": "Icon in the system tray (native program on Linux only, StatusNotifierItem). The web ignores it.",
+      "required": ["type", "icon"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "const": "tray" },
+        "id": { "$ref": "#/$defs/id" },
+        "icon": {
+          "anyOf": [{ "type": "string", "pattern": "^data:image/png;base64," }, { "$ref": "#/$defs/binding" }],
+          "description": "PNG as data URL, or {path} to one in the state."
+        },
+        "tooltip": { "$ref": "#/$defs/text" },
+        "on_click": { "$ref": "#/$defs/event", "description": "Left click on the icon. No data." },
+        "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/menu_item" }, "description": "Menu on right click." }
       }
     },
     "el_statusbar": {
@@ -517,8 +594,7 @@
     },
     "el_richtext": {
       "type": "object",
-      "x-target": "web",
-      "description": "Formatted text, written as Markdown.",
+      "description": "Formatted text, written as Markdown: # to ### headings, paragraphs, - lists, **bold**, *italic*, `code`, [links](https://…) (http/https only).",
       "required": ["type", "text"],
       "additionalProperties": false,
       "properties": {
