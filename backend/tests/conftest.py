@@ -14,6 +14,13 @@ from app.main import app
 from app.models.user import User
 
 
+async def _drop_all(conn) -> None:
+    # with foreign keys on, SQLite refuses to drop tasks ("table is locked") once a follow-up instance
+    # exists: the cascade on parent_task_id fires the FTS trigger during the drop
+    await conn.execute(text("PRAGMA foreign_keys=OFF"))
+    await conn.run_sync(Base.metadata.drop_all)
+
+
 @pytest.fixture(autouse=True)
 async def _setup_db():
     from pathlib import Path
@@ -22,7 +29,7 @@ async def _setup_db():
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
+        await _drop_all(conn)
         await conn.run_sync(Base.metadata.create_all)
 
     from app.core.database import _create_fts
@@ -34,7 +41,7 @@ async def _setup_db():
     yield
 
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
+        await _drop_all(conn)
 
 
 @pytest.fixture

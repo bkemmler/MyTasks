@@ -7,6 +7,13 @@
     "type": "window",
     "title": "@app.title",
     "padding": "m",
+    "keys": [
+      { "key": "Alt+X", "on_key": "task.complete", "enabled": { "path": "me.tab", "eq": 0 } },
+      { "key": "Alt+1", "on_key": "task.prio1", "enabled": { "path": "me.tab", "eq": 0 } },
+      { "key": "Alt+2", "on_key": "task.prio2", "enabled": { "path": "me.tab", "eq": 0 } },
+      { "key": "Alt+3", "on_key": "task.prio3", "enabled": { "path": "me.tab", "eq": 0 } },
+      { "key": "Alt+4", "on_key": "task.prio4", "enabled": { "path": "me.tab", "eq": 0 } }
+    ],
     "children": [
       {
         "type": "menu",
@@ -43,7 +50,7 @@
                 { "type": "text", "text": "@capture.count", "style": "muted" }
               ] }
             ] },
-            { "type": "tabs", "id": "views", "value": "{me.view}", "on_change": "tasks.filter", "children": [
+            { "type": "tabs", "id": "views", "value": "{me.keep.view}", "on_change": "tasks.filter", "children": [
               { "type": "tab", "title": "@view.today", "children": [] },
               { "type": "tab", "title": "@view.tomorrow", "children": [] },
               { "type": "tab", "title": "@view.week", "children": [] },
@@ -68,31 +75,19 @@
                 { "value": 3, "label": "P3" }, { "value": 4, "label": "P4" }
               ] },
               { "type": "select", "id": "f_cat", "value": "{me.f.cat}", "on_change": "tasks.filter", "options": "{me.categories}" },
-              { "type": "select", "id": "f_sort", "value": "{me.f.sort}", "on_change": "tasks.filter", "options": [
-                { "value": "due", "label": "@filter.sort_due" },
-                { "value": "priority", "label": "@filter.sort_priority" },
-                { "value": "created", "label": "@filter.sort_created" },
-                { "value": "title", "label": "@filter.sort_title" }
-              ] },
               { "type": "checkbox", "label": "@filter.undated", "value": "{me.f.undated}", "on_change": "tasks.filter" },
               { "type": "checkbox", "label": "@filter.done", "value": "{me.f.done}", "on_change": "tasks.filter" }
             ] },
             { "type": "row", "gap": "s", "align": "center", "children": [
-              { "type": "button", "text": "@task.complete", "variant": "primary", "on_click": "task.complete",
-                "shortcut": "Alt+X", "enabled": "{me.sel}" },
               { "type": "button", "text": "@detail.open", "on_click": "detail.open", "shortcut": "Alt+D",
                 "enabled": "{me.sel}", "tooltip": "@detail.open_tip" },
-              { "type": "button", "text": "P1", "on_click": "task.prio1", "shortcut": "Alt+1", "enabled": "{me.sel}", "tooltip": "@task.prio_tip" },
-              { "type": "button", "text": "P2", "on_click": "task.prio2", "shortcut": "Alt+2", "enabled": "{me.sel}", "tooltip": "@task.prio_tip" },
-              { "type": "button", "text": "P3", "on_click": "task.prio3", "shortcut": "Alt+3", "enabled": "{me.sel}", "tooltip": "@task.prio_tip" },
-              { "type": "button", "text": "P4", "on_click": "task.prio4", "shortcut": "Alt+4", "enabled": "{me.sel}", "tooltip": "@task.prio_tip" },
-              { "type": "button", "text": "@task.confirm_review", "on_click": "task.confirm_review", "enabled": "{me.sel}" },
               { "type": "button", "text": "@task.reparse", "on_click": "task.reparse", "enabled": "{me.sel}" },
               { "type": "button", "text": "@task.delete", "variant": "danger", "on_click": "task.delete_ask", "enabled": "{me.sel}" },
-              { "type": "button", "text": "@task.undo", "on_click": "task.undo", "visible": "{me.undo}" }
+              { "type": "button", "text": "@task.undo", "on_click": "task.undo", "visible": "{me.undo}" },
+              { "type": "button", "text": "@tasks.sort_reset", "on_click": "tasks.sort_reset", "visible": "{me.keep.table.sort}" }
             ] },
             { "type": "table", "id": "tasks", "grow": 1, "paged": true, "row_key": "uuid", "selected": "{me.sel}",
-              "on_activate": "detail.open",
+              "view": "{me.keep.table}", "on_activate": "detail.open", "on_edit": "task.check",
               "context_menu": [
                 { "text": "@detail.open", "on_click": "detail.open" },
                 { "text": "@task.complete", "on_click": "task.complete" },
@@ -106,13 +101,16 @@
                 { "text": "@task.delete", "on_click": "task.delete_ask" }
               ],
               "columns": [
-                { "key": "title", "title": "@col.title" },
-                { "key": "prio", "title": "@col.prio", "width": 70, "align": "center",
+                { "key": "done", "title": "@col.done", "width": 85, "align": "center", "edit": "checkbox" },
+                { "key": "title", "title": "@col.title", "sortable": true },
+                { "key": "prio", "title": "@col.prio", "width": 80, "align": "center", "sortable": true, "on_click": "task.next_prio",
                   "badges": { "P1": "danger", "P2": "warning", "P3": "primary", "P4": "neutral" } },
-                { "key": "hints", "title": "@col.hints", "width": 110,
-                  "badges": { "⚠": "warning", "✦": "primary", "↻": "neutral" } },
-                { "key": "due", "title": "@col.due", "width": 150 },
-                { "key": "category", "title": "@col.category", "width": 160 }
+                { "key": "review", "title": "@col.review", "width": 80, "align": "center", "on_click": "task.confirm_review",
+                  "badges": { "⚠": "warning" } },
+                { "key": "hints", "title": "@col.hints", "width": 95,
+                  "badges": { "✦": "primary", "↻": "neutral" } },
+                { "key": "due", "title": "@col.due", "width": 150, "sortable": true },
+                { "key": "category", "title": "@col.category", "width": 160, "sortable": true }
               ] },
             { "type": "text", "text": "@tasks.legend", "style": "muted" }
           ] },
@@ -317,9 +315,16 @@
               ] },
               { "type": "text", "text": "@admin.summary_hint", "style": "muted" },
               { "type": "row", "gap": "s", "children": [
-                { "type": "button", "text": "@admin.send_all", "variant": "primary", "on_click": "admin.summary_send" },
+                { "type": "button", "text": "@admin.send_all", "variant": "primary", "on_click": "admin.summary_send",
+                  "enabled": "{!summary.running}" },
+                { "type": "button", "text": "@admin.summary_cancel", "on_click": "admin.summary_cancel", "visible": "{summary.running}",
+                  "enabled": { "path": "summary.phase", "eq": "running" } },
                 { "type": "button", "text": "@admin.preview", "on_click": "admin.preview" }
-              ] }
+              ] },
+              { "type": "progress", "value": "{summary.percent}", "label": "@admin.summary_progress", "visible": "{summary.running}" },
+              { "type": "text", "text": "@admin.summary_sent", "visible": { "path": "summary.phase", "eq": "done" } },
+              { "type": "text", "text": "@admin.summary_cancelled", "visible": { "path": "summary.phase", "eq": "cancelled" } },
+              { "type": "text", "text": "@admin.summary_failed", "visible": { "path": "summary.phase", "eq": "failed" } }
             ] }
           ] }
         ]
@@ -346,9 +351,9 @@
         ]
       },
       {
-        "type": "dialog", "id": "detail_dlg", "title": "@detail.dialog_title", "open": "{me.d.open}",
+        "type": "dialog", "id": "detail_dlg", "title": "@detail.dialog_title", "open": "{me.d.open}", "width": 800,
         "children": [
-          { "type": "input", "id": "d_title", "kind": "multiline", "label": "@detail.title", "value": "{me.d.title}",
+          { "type": "input", "id": "d_title", "kind": "multiline", "rows": 2, "label": "@detail.title", "value": "{me.d.title}",
             "required": true, "max_length": 200, "message": "@detail.title_invalid" },
           { "type": "grid", "columns": 2, "gap": "s", "children": [
             { "type": "row", "gap": "s", "align": "end", "children": [
@@ -378,8 +383,8 @@
             { "type": "input", "id": "d_waiting", "label": "@detail.waiting", "value": "{me.d.waiting}", "placeholder": "—" }
           ] },
           { "type": "text", "text": "@detail.orig_due", "style": "muted", "visible": "{me.d.orig_due}" },
-          { "type": "input", "id": "d_desc", "kind": "multiline", "label": "@detail.description", "value": "{me.d.desc}" },
-          { "type": "input", "id": "d_notes", "kind": "multiline", "label": "@detail.notes", "value": "{me.d.notes}",
+          { "type": "input", "id": "d_desc", "kind": "multiline", "rows": 5, "label": "@detail.description", "value": "{me.d.desc}" },
+          { "type": "input", "id": "d_notes", "kind": "multiline", "rows": 5, "label": "@detail.notes", "value": "{me.d.notes}",
             "placeholder": "@detail.notes_placeholder" },
           { "type": "table", "id": "d_subtasks", "rows": "{me.d.subtasks}", "visible": "{me.d.has_sub}",
             "columns": [

@@ -11,9 +11,10 @@ Worker und Datenbank bleiben.
 - ✅ R3 Anmeldung über die uikit-Anmeldeseite, geprüft gegen tasky's Nutzer-DB (`users=check`); keine Selbstregistrierung. *(Name ohne Groß/Klein, Sperre/Fehlzähler wie API)*
 - 🔧 R4 Mandantentrennung: Jede Abfrage und jeder Handler arbeitet nur mit Daten von `app.user` (Konzept 5.4). *(`me.`, Sprache, Aufgabenzeilen und Aufgabenaktionen getrennt, getestet; bleibt 🔧 bis alle Phasen drin sind)*
 - ✅ R5 Admin-Rolle über `me.role`; Admin-Handler prüfen die Rolle serverseitig, Ausblenden allein reicht nicht. *(`app.ui.handler(..., admin=True)`)*
-- ✅ R6 Deaktivierte/gelöschte Nutzer werden sofort abgewiesen: jeder Handler prüft „Nutzer aktiv“ (Übergang für G13). *(`app.ui.handler`, auch gesperrte Konten)*
+- ✅ R6 Deaktivierte/gelöschte Nutzer werden sofort abgewiesen: jeder Handler prüft „Nutzer aktiv“. *(`app.ui.handler`, auch gesperrte Konten)*
+- ✅ R6a Sitzungen enden sofort beim Deaktivieren, Löschen und Passwort-Reset durch den Admin; nach eigenem Passwortwechsel enden alle eigenen Sitzungen. *(1.1.0, `app.logout`; alle vier Fälle mit offenem Fenster getestet)*
 - 🔧 R7 Android-App nur noch im Pangolin-SSO-Modus; Test hinter Pangolin, dass die uikit-WebSocket durchkommt. *(App 1.3.0: Token-Modus und `inject.js` entfernt, alte Tokens werden gelöscht; Build in Android Studio und Test hinter Pangolin offen)*
-- 🔧 R8 Sprache DE/EN pro Nutzer, dauerhaft in `User.locale`; Ansicht, Filter und Enter-Modus nur im Speicher (`me.`), nach Neustart Standardwerte. *(Sprache getestet; Ansicht/Filter/Erfassungstext in `me.` seit Phase 2)*
+- 🔧 R8 Sprache DE/EN pro Nutzer, dauerhaft in `User.locale`; Filter und Erfassungstext nur im Speicher (`me.`), nach Neustart Standardwerte. *(Sprache getestet; Ansicht seit 1.1.0 dauerhaft, siehe R29)*
 - 🔧 R9 uikit als feste Kopie unter `backend/vendor/uikit/`, Commit-Hash in `UIKIT_VERSION`; kein npm/Node mehr. *(Kopie 0aa22df = uikit 0.11.0 da, install/update kopieren `vendor/`; seit 1.0.0 kein Node/npm mehr in install/update)*
 - 🔧 R9a Übergang: uikit-Oberfläche auf eigenem Port parallel zur React-Oberfläche; erst nach Abnahme zeigt Pangolin auf uikit, dann `frontend/` und npm-Teil aus `install.sh` entfernen. *(Auf Wunsch ohne Abnahme in 1.0.0 umgeschaltet; Pangolin auf 5001 stellt der Nutzer um)*
 - 🔧 R9b `/api/v1` bleibt, lauscht nach dem Umstieg nur auf `127.0.0.1`; FastAPI bleibt Träger von Worker und Health. *(Default `bind_host` 127.0.0.1, install schreibt es, update stellt tasks.env und Unit um; Smoke: API 200 auf 127.0.0.1:5000, `/` 404)*
@@ -36,18 +37,25 @@ Phase 2 (0.10.0): Serverseite in `tests/test_ui_tasks.py` getestet; 🔧 heißt 
 ## Aufgabenliste
 
 - 🔧 R20 Ansichten als Reiter: Heute, Morgen, Woche, Nächste, Eingang, Zur Prüfung, Alle (wie `Tasks.tsx:23-32`). *(Ansichtsregeln getestet)*
-- 🔧 R21 Filter je Nutzer: Suche, Status, Priorität, Kategorie, Sortierung, „ohne Datum“, „Erledigte zeigen“. *(Suche, Status, Priorität, Sortierung, Erledigte getestet; Kategorie nicht)*
-- 🔧 R22 Seitenweise Tabelle (Row-Provider je `app.user`) mit Titel, Priorität (Badge), Hinweis-Badges (Prüfen, LLM läuft, Wiederholung), Fällig, Kategorie. *(Zeilen und Mandantentrennung getestet)*
-- 🔧 R23 Erledigen über Kontextmenü, Toolbar-Button und Alt+X; 4 s Rückgängig. *(Erledigen per Zeile und Auswahl, Rückgängig, Ablauf getestet)*
-- 🔧 R24 Priorität, Prüfung bestätigen, Neu verarbeiten, Löschen (mit Bestätigung) über Kontextmenü/Toolbar. *(alle Aktionen getestet; fremde Aufgabe → „nicht gefunden“)*
+- 🔧 R21 Filter je Nutzer: Suche, Status, Priorität, Kategorie, „ohne Datum“, „Erledigte zeigen“. *(Suche, Status, Priorität, Erledigte getestet; Kategorie nicht; Sortierung seit 1.1.0 über die Spaltenköpfe, R28)*
+- 🔧 R22 Seitenweise Tabelle (Row-Provider je `app.user`) mit Titel, Priorität (Badge), eigener Spalte „Prüfen“ (⚠), Hinweis-Badges (LLM läuft, Wiederholung), Fällig, Kategorie. *(Zeilen und Mandantentrennung getestet)*
+- 🔧 R23 Erledigen über Kontrollkästchen, Kontextmenü und Alt+X (nur im Aufgaben-Reiter); 8 s Rückgängig. *(Erledigen per Zeile und Auswahl, Rückgängig, Ablauf getestet; Tasten nur Browser prüfbar)*
+- 🔧 R24 Priorität (auch Alt+1…4), Prüfung bestätigen, Neu verarbeiten, Löschen (mit Bestätigung) über das Kontextmenü; Toolbar mit Details, Neu verarbeiten, Löschen, Rückgängig. *(alle Aktionen getestet; fremde Aufgabe → „nicht gefunden“)*
 - ✅ R25 Live-Aktualisierung, wenn der Worker eine Aufgabe ändert (Ersatz für SSE). *(Ereignis `task.updated` lädt die Tabelle neu; derzeit für alle Fenster)*
+
+1.1.0 (uikit 0.11.0): Serverseite in `tests/test_ui_list.py` getestet; Browser-Klicktest offen.
+
+- 🔧 R26 Klicks in der Zeile: Kontrollkästchen erledigt und öffnet wieder, Klick auf die Priorität schaltet P1→…→P4→P1, Klick auf ⚠ bestätigt die Prüfung. *(Ereignisse, Doppelklick, Auswahl bleibt getestet)*
+- ✅ R27 Wieder öffnen (Kästchen oder Rückgängig) entfernt den Folgetermin einer Serie, aber nur, wenn er noch offen und unverändert ist. *(unverändert → weg, bearbeitet → bleibt getestet; Änderungen in der ersten Sekunde nach dem Anlegen gelten als unverändert)*
+- 🔧 R28 Sortieren über die Spaltenköpfe Titel, Priorität, Fällig, Kategorie; Standard Fälligkeit, Eingang neueste zuerst; leere Werte immer am Ende; „Sortierung zurücksetzen“ nur bei gewählter Sortierung sichtbar. *(Reihenfolgen und Zurücksetzen getestet)*
+- 🔧 R29 Ansicht, Sortierung und Spaltenbreiten bleiben je Nutzer über einen Neustart erhalten (`ui-prefs.json` neben der Datenbank, nicht im Backup), Filter nicht. *(Neustart und Trennung der Nutzer getestet; Breiten ziehen nur Browser prüfbar)*
 
 ## Detailansicht
 
 Phase 3 (0.11.0): Serverseite in `tests/test_ui_tasks.py` getestet; Browser-Klicktest offen.
 
 - 🔧 R30 Detail-Dialog (Doppelklick oder Toolbar „Details“): Titel, Fälligkeit (Datum+Uhrzeit, +1/+2/+3 Tage, Datum entfernen), ursprüngliche Fälligkeit, Wiederholung, Kategorie, Status, Priorität, „wartet auf“, Beschreibung, Notizen. *(Laden, Verschieben, Speichern nur geänderter Felder, Erledigt → Folgetermin, fremde Aufgabe/Kategorie, ungültige Werte, deaktivierter Nutzer getestet)*
-- 🔧 R30a Langer Titel im Detail-Dialog gut lesbar: Titelfeld mehrzeilig, Zeilenumbrüche werden beim Speichern zu Leerzeichen; breiterer Dialog erst mit uikit-Lücke G15. *(1.0.1; Umbruch beim Speichern getestet, Darstellung im Browser offen)*
+- 🔧 R30a Langer Titel im Detail-Dialog gut lesbar: Titelfeld mehrzeilig (2 Zeilen), Zeilenumbrüche werden beim Speichern zu Leerzeichen; Dialog 800 px breit, Beschreibung und Notizen 5 Zeilen. *(1.0.1, Breite und Zeilen 1.1.0; Umbruch beim Speichern getestet, Darstellung im Browser offen)*
 - 🔧 R31 Unteraufgaben anzeigen; Rohtext ein-/ausklappbar. *(Daten getestet; Ausklappen nur Browser prüfbar)*
 
 ## Kategorien
@@ -69,7 +77,7 @@ Phase 6 (0.14.0): Serverseite in `tests/test_ui_reports.py` getestet; Browser-Kl
 Phase 5 (0.13.0): Serverseite in `tests/test_ui_settings.py` getestet (Ollama und SMTP gemockt); Browser-Klicktest und echter Mail-/Ollama-Test offen.
 
 - 🔧 R60 Profil: Anzeigename, E-Mail, Zeitzone, tägliche Zusammenfassung mit Uhrzeit. *(Speichern, E-Mail leeren, ungültige E-Mail/Zeitzone/Uhrzeit abgelehnt, deaktivierter Nutzer getestet)*
-- 🔧 R61 Eigenes Passwort ändern. *(Abweichende Wiederholung, zu kurz, falsches altes Passwort zählt zur Sperre, Erfolg mit Audit getestet)*
+- 🔧 R61 Eigenes Passwort ändern; der Dialog weist darauf hin, dass danach alle eigenen Sitzungen enden (R6a). *(Abweichende Wiederholung, zu kurz, falsches altes Passwort zählt zur Sperre, Erfolg mit Audit getestet)*
 - 🔧 R62 LLM-Konfiguration: URL, Modell (Auswahl oder Freitext), testen, speichern, löschen. *(Ungültige URL, Test fehlgeschlagen/erfolgreich, aktiv/inaktiv speichern, löschen getestet)*
 - 🔧 R63 Mail-Konfiguration: SMTP-Daten, Passwort als Secret, testen, speichern, löschen. *(Ungültige Absenderadresse/Port, leeres Passwort behält das gespeicherte, Test-Email, löschen, Passwort nicht im State getestet)*
 
@@ -80,6 +88,7 @@ Phase 7 (0.15.0): Serverseite in `tests/test_ui_admin.py` getestet (Ollama, SMTP
 - 🔧 R70 Nutzer anlegen, Admin-Recht und Aktiv umschalten, deaktivieren, endgültig löschen, Passwort zurücksetzen. *(Zu kurzes Passwort, Name doppelt ohne Groß-/Kleinschreibung, Anlegen, Umschalten, eigenes Konto gesperrt, unbekannte ID, Passwort-Reset mit Abweichung/zu kurz/Erfolg, Deaktivieren, Löschen, Nachladen beim Tab-Öffnen, Audit, Nicht-Admin und deaktivierter Admin abgewiesen getestet)*
 - 🔧 R71 Systeminfo: Status, Version, Laufzeit, Ollama-Erreichbarkeit. *(Version getestet; Ollama über die eigene LLM-Konfiguration des Admins: nicht konfiguriert/nicht erreichbar/erreichbar getestet)*
 - 🔧 R72 Mail: Testmail senden, Zusammenfassung jetzt senden, Vorschau anzeigen. *(Ungültige Adresse, Testmail, Versand an alle außer dem Admin, Vorschau als Text getestet)*
+- 🔧 R73 Zusammenfassung an alle läuft im Hintergrund mit Fortschritt; alle Admins sehen den Lauf und können abbrechen (nach der aktuellen Mail); Ergebnis „gesendet/gesamt“, Fehlergründe nur im Log; kein Fortsetzen nach Neustart. *(1.1.0; Fehler bei einem Nutzer, Abbruch getestet mit gemocktem Versand; Anzeige und echter Versand offen)*
 
 ## Betrieb
 

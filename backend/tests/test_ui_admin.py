@@ -15,7 +15,7 @@ from app.services import email as email_service
 from app.services import scheduler, user_llm, user_mail
 from tests import test_ui_auth
 from tests.conftest import _create_user
-from tests.test_ui_auth import _deactivate, _user, connect
+from tests.test_ui_auth import _deactivate, _user, connect, logged_out, open_window
 from tests.test_ui_categories import patched
 from tests.test_ui_tasks import change, notified
 
@@ -24,6 +24,11 @@ app_ui = test_ui_auth.app_ui  # reuse the fixture
 
 def names(app, user="chef"):
     return [r["username"] for r in app.get("me.a.rows", user=user)]
+
+
+def ended(c):
+    """The background send is over."""
+    c.until(lambda m: m["type"] == "patch" and {"path": "summary.running", "value": False} in m["ops"], limit=50)
 
 
 async def _gone(username):
@@ -150,7 +155,7 @@ async def test_non_admin_and_deactivated_admin_are_refused(app_ui):
         change(a, "me.a.n_name", "eve")
         a.event("admin.create", {"secrets": {"a_new_pw": "eve-password-12"}})
         assert notified(a) == "@err.forbidden"
-        for event in ("admin.toggle_admin", "admin.delete_hard", "admin.summary_send", "admin.preview"):
+        for event in ("admin.toggle_admin", "admin.delete_hard", "admin.summary_send", "admin.summary_cancel", "admin.preview"):
             a.event(event, {"row_key": 1})
             assert notified(a) == "@err.forbidden"
         change(a, "me.tab", 4)
@@ -224,9 +229,9 @@ async def test_ollama_mail_test_summary_and_preview(app_ui, monkeypatch):
         assert notified(c) == "@settings.sending"
         assert notified(c) == "@admin.test_ok"
         c.event("admin.summary_send")
-        assert notified(c) == "@settings.sending"
-        assert notified(c) == "@admin.summary_sent"
-        assert app.get("me.a.sent", user="chef") == "1/1"  # the sending admin is left out, as in the API
+        ended(c)
+        assert app.get("summary.phase") == "done"
+        assert app.get("summary.result") == "1/1"  # the sending admin is left out, as in the API
         c.event("admin.preview")
         patched(c, "me.a.preview_open")
         assert app.get("me.a.preview_open", user="chef") is True
@@ -237,3 +242,76 @@ async def test_ollama_mail_test_summary_and_preview(app_ui, monkeypatch):
     assert summaries == ["anna"]
     assert app.get("me.a.preview", user="chef").startswith("Hallo chef,")  # the admin's own summary
     assert app.get("me.a.preview_open", user="chef") is False
+
+
+async def test_summary_run_survives_errors_and_can_be_cancelled(app_ui, monkeypatch):
+    app, clients = app_ui
+    await _create_user("chef", "chef-password-1", is_admin=True)
+    await _create_user("vize", "vize-password-1", is_admin=True)
+    for name in ("anna", "ben", "carl"):
+        await _create_user(name, f"{name}-password-1", is_admin=False)
+    await _deactivate("carl")
+    tried, gate = [], asyncio.Event()
+
+    async def fake_summary(db, user):
+        tried.append(user.username)
+        if user.username == "anna":
+            raise RuntimeError("broken mail configuration")
+        if user.username == "vize":
+            await gate.wait()
+        return True
+    monkeypatch.setattr(scheduler, "send_daily_summary_to_user", fake_summary)
+    loop = asyncio.get_running_loop()
+    c = await asyncio.to_thread(connect, app, clients, "chef", "chef-password-1")
+    v = await asyncio.to_thread(connect, app, clients, "vize", "vize-password-1")
+
+    def cancelled():
+        c.event("admin.summary_send")
+        c.until(lambda m: m["type"] == "patch" and {"path": "summary.status", "value": "0/3"} in m["ops"])
+        v.event("admin.summary_send")
+        assert notified(v) == "@admin.summary_running"
+        v.event("admin.summary_cancel")  # any admin may cancel
+        v.until(lambda m: m["type"] == "patch" and {"path": "summary.phase", "value": "cancelling"} in m["ops"])
+        loop.call_soon_threadsafe(gate.set)  # the current mail still goes out
+        ended(c)
+        assert (app.get("summary.phase"), app.get("summary.result")) == ("cancelled", "1/3")
+    await asyncio.to_thread(cancelled)
+    assert tried == ["vize"]
+
+    def complete():
+        c.event("admin.summary_send")
+        ended(c)
+        assert (app.get("summary.phase"), app.get("summary.result")) == ("done", "2/3")
+    await asyncio.to_thread(complete)
+    assert tried == ["vize", "vize", "anna", "ben"]  # anna's error stopped nobody; carl is inactive
+    assert "anna" not in str(app.get("summary"))  # every user receives this state
+
+
+async def test_sessions_end_at_once(app_ui):
+    app, clients = app_ui
+    await _create_user("chef", "chef-password-1", is_admin=True)
+    ids = {}
+    for name in ("Anna", "ben", "carl", "dora"):  # login names are lower case in uikit
+        await _create_user(name, f"{name}-password-1", is_admin=False)
+        ids[name] = (await _user(name)).id
+    chef = (await _user("chef")).id
+
+    def scenario():
+        c = connect(app, clients, "chef", "chef-password-1")
+        windows = {name: connect(app, clients, name, f"{name}-password-1") for name in ids}
+        c.event("admin.toggle_admin", {"row_key": ids["Anna"]})  # no reason to end a session
+        patched(c, "me.a.rows")
+        windows["Anna"].event("detail.open", {"row_key": "gibt-es-nicht"})
+        assert notified(windows["Anna"]) == "@err.not_found"
+        c.event("admin.toggle_active", {"row_key": ids["Anna"]})
+        logged_out(windows["Anna"])
+        for name, event in (("ben", "admin.deactivate"), ("carl", "admin.delete_hard")):
+            c.event("admin.delete_ask", {"row_key": ids[name]})
+            c.event(event)
+            logged_out(windows[name])
+        for uid, window in ((ids["dora"], windows["dora"]), (chef, c)):  # the own account last
+            c.event("admin.reset_ask", {"row_key": uid})
+            c.event("admin.reset", {"secrets": {"a_rp1": "neues-passwort-1", "a_rp2": "neues-passwort-1"}})
+            logged_out(window)
+        open_window(app, clients, "chef", "neues-passwort-1")
+    await asyncio.to_thread(scenario)

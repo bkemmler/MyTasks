@@ -1,7 +1,8 @@
 """Task list of the uikit UI: capture, views, filters, row provider, actions, details (R10-R31).
 
-Filters, view, selection and the detail form live in me.* (per user, in memory). All data access
-goes through TaskRepository with the caller's id, so a user only ever sees their own tasks.
+Filters, selection and the detail form live in me.* (per user, in memory); the view, the sort order
+and the column widths live in me.keep, which uikit keeps in a file. All data access goes through
+TaskRepository with the caller's id, so a user only ever sees their own tasks.
 """
 from __future__ import annotations
 
@@ -26,12 +27,13 @@ from app.services.sse import sse_manager
 log = logging.getLogger(__name__)
 
 VIEWS = ["today", "tomorrow", "week", "next_week", "inbox", "review", "all"]  # order of the view tabs
-UNDO_SECONDS = 4
+UNDO_SECONDS = 8
 MAX_CAPTURE = 5000
 DEFAULTS = {
     "capture": "", "capture_len": 0, "capture_err": "", "capture_open": False,
-    "view": 0, "sel": "", "undo": "", "del_open": False, "del_title": "", "del_uuid": "",
-    "f": {"search": "", "status": "", "prio": "", "cat": "", "sort": "due", "undated": False, "done": False},
+    "keep": {"view": 0, "table": {}},  # table: {"widths": {...}, "sort": {"key", "dir"}}, written by the renderer
+    "sel": "", "undo": "", "del_open": False, "del_title": "", "del_uuid": "",
+    "f": {"search": "", "status": "", "prio": "", "cat": "", "undated": False, "done": False},
     "categories": [{"value": "", "label": "@filter.cat_all"}],
     "d": {"open": False, "uuid": "", "title": "", "due": "", "orig_due": "", "rec": "none", "cat": "",
           "status": "offen", "prio": 3, "waiting": "", "desc": "", "notes": "", "cats": [],
@@ -77,27 +79,34 @@ def _matches(t, q: str) -> bool:
     return any(q in (v or "").lower() for v in (t.title, t.description, t.source_text, t.waiting_for))
 
 
-def _sort_key(sort: str, view: str):
-    if view == "inbox" or sort == "created":
-        return lambda t: -t.created_at.timestamp()
-    if sort == "priority":
-        return lambda t: t.priority
-    if sort == "title":
-        return lambda t: t.title.lower()
-    return lambda t: (t.due_at is None, t.due_at or datetime.min)
+def _sorted(tasks: list, sort: dict | None, view: str, categories: dict[int, str]) -> list:
+    """By the clicked column header, else by due date (inbox: newest first). Empty values come last either way."""
+    values = {
+        "title": lambda t: t.title.lower(),
+        "prio": lambda t: t.priority,
+        "due": lambda t: t.due_at,
+        "category": lambda t: categories.get(t.category_id, "").lower(),
+    }
+    value, desc = values.get((sort or {}).get("key")), (sort or {}).get("dir") == "desc"
+    if value is None:
+        value, desc = (lambda t: t.created_at, True) if view == "inbox" else (values["due"], False)
+    filled = [t for t in tasks if value(t) not in (None, "")]
+    return sorted(filled, key=value, reverse=desc) + [t for t in tasks if value(t) in (None, "")]
 
 
 def _row(t, categories: dict[int, str]) -> dict:
-    hints = [h for h, on in (("⚠", t.needs_review), ("✦", t.llm_state == "pending"), ("↻", t.recurrence_rule)) if on]
     due = ""
     if t.due_at:
         due = t.due_at.strftime("%d.%m.%Y" if t.due_is_all_day else "%d.%m.%Y %H:%M")
-    return {"uuid": t.uuid, "title": t.title, "prio": f"P{t.priority}", "hints": hints,
+    return {"uuid": t.uuid, "done": t.status == "erledigt", "title": t.title, "prio": f"P{t.priority}",
+            "review": "⚠" if t.needs_review else "",
+            "hints": [h for h, on in (("✦", t.llm_state == "pending"), ("↻", t.recurrence_rule)) if on],
             "due": due, "category": categories.get(t.category_id, "")}
 
 
-async def _rows(user_id: int, tz: str, me: dict) -> list[dict]:
-    f, view = me["f"], VIEWS[me["view"]] if me["view"] in range(len(VIEWS)) else "today"
+async def _rows(user_id: int, tz: str, me: dict, sort: dict | None) -> list[dict]:
+    f, index = me["f"], me["keep"].get("view")
+    view = VIEWS[index] if index in range(len(VIEWS)) else "today"
     async with async_session_factory() as db:
         # shortcut: loads all matching tasks of the user per page request; fine for personal
         # lists, move filtering into SQL if a user has many thousand open tasks
@@ -112,15 +121,14 @@ async def _rows(user_id: int, tz: str, me: dict) -> list[dict]:
         categories = dict(await _category_names(db, user_id))
     now, q = _now(tz), str(f["search"] or "").strip().lower()
     shown = [t for t in tasks if _in_view(t, view, now, f["undated"]) and (not q or _matches(t, q))]
-    shown.sort(key=_sort_key(f["sort"], view))
-    return [_row(t, categories) for t in shown]
+    return [_row(t, categories) for t in _sorted(shown, sort, view, categories)]
 
 
 def provide(offset: int, count: int, sort) -> tuple[int, list[dict]]:
     user = uimod.run(uimod._load(uimod.ui.user))
     if not uimod._usable(user):
         return 0, []
-    rows = uimod.run(_rows(user.id, user.timezone, uimod.ui.get("me")))
+    rows = uimod.run(_rows(user.id, user.timezone, uimod.ui.get("me"), sort))
     return len(rows), rows[offset:offset + count]
 
 
@@ -153,11 +161,15 @@ async def _act(user_id: int, uuid: str, action: str, value=None) -> str:
         repo = TaskRepository(db, user_id)
         task = await repo.get_by_uuid(uuid)
         if action == "complete":
-            await repo.complete(task)
-        elif action == "undo":  # as the React UI: reopen, the next recurrence instance stays
-            task.status, task.completed_at = "offen", None
+            if task.status != "erledigt":  # a double click must not create two follow-up instances
+                await repo.complete(task)
+        elif action == "reopen":
+            if task.status == "erledigt":
+                await repo.reopen(task)
         elif action == "priority":
             task.priority = value
+        elif action == "next_priority":
+            task.priority = task.priority % 4 + 1
         elif action == "confirm_review":
             task.needs_review = False
         elif action == "reparse":
@@ -327,16 +339,35 @@ def register() -> None:
     def complete(user, data):
         uuid = _target(data)
         if _do(user, data, "complete"):
-            ui.update({"me.undo": uuid, "me.sel": ""})
+            ui.set("me.undo", uuid)
+            if ui.get("me.sel") == uuid:
+                ui.set("me.sel", "")
             timer = threading.Timer(UNDO_SECONDS, _clear_undo, (ui.user, uuid))
             timer.daemon = True
             timer.start()
 
+    @handler("task.check")  # the checkbox in the list
+    def check(user, data):
+        if data.get("value") is True:
+            complete(user, data)
+        elif _do(user, data, "reopen"):
+            _clear_undo(ui.user, _target(data))
+
     @handler("task.undo")
     def undo(user, data):
         uuid = ui.get("me.undo")
-        ui.set("me.undo", "")
-        _do(user, {"row_key": uuid}, "undo")
+        if uuid:  # without it _do would take the selected task
+            ui.set("me.undo", "")
+            _do(user, {"row_key": uuid}, "reopen")
+
+    @handler("task.next_prio")
+    def next_priority(user, data):
+        _do(user, data, "next_priority")
+
+    @handler("tasks.sort_reset")
+    def sort_reset(user, data):
+        ui.remove("me.keep.table.sort")
+        ui.refresh_rows("tasks")
 
     for prio in range(1, 5):
         @handler(f"task.prio{prio}")

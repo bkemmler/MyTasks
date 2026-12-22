@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import logging
 
+from sqlalchemy import select
+
 from app import ui as uimod
 from app.api import health as health_api
 from app.core.database import async_session_factory
 from app.core.exceptions import ConflictError, NotFoundError
+from app.models.user import User
 from app.routers import admin as api
 from app.routers import auth as auth_api
 from app.schemas.admin import UserCreate, UserUpdate
@@ -23,7 +26,6 @@ from app.ui.settings_tab import EMAIL, MAIL_TEST_TIMEOUT
 log = logging.getLogger(__name__)
 
 ADMIN_TAB = 4  # index of the admin tab in main_tabs
-SUMMARY_TIMEOUT = 600  # one mail send per user, each up to MAIL_TEST_TIMEOUT
 OLLAMA_VARIANT = {"ok": "success", "error": "danger", "off": "neutral"}
 
 DEFAULTS = {
@@ -32,7 +34,7 @@ DEFAULTS = {
     "del_open": False, "del_id": 0, "del_name": "",
     "rp_open": False, "rp_id": 0, "rp_name": "",
     "status": "?", "version": "?", "uptime": "?", "ollama": "?", "ollama_var": "neutral",
-    "to": "", "sent": "", "preview_open": False, "preview": "",
+    "to": "", "preview_open": False, "preview": "",
 }
 
 
@@ -69,22 +71,27 @@ async def _get(admin, uid: int):
         return await api.get_user(user_id=uid, db=db, admin=admin)
 
 
-async def _toggle(admin, uid: int, field: str) -> bool:
+async def _toggle(admin, uid: int, field: str) -> tuple[bool, str]:
+    """Returns the new value and the login name."""
     async with async_session_factory() as db:
         target = await api.get_user(user_id=uid, db=db, admin=admin)
-        value = not getattr(target, field)
+        name, value = target.username.lower(), not getattr(target, field)
         await api.update_user(user_id=uid, body=UserUpdate(**{field: value}), db=db, admin=admin)
-        return value
+        return value, name
 
 
-async def _delete(admin, uid: int, hard: bool) -> None:
+async def _delete(admin, uid: int, hard: bool) -> str:
     async with async_session_factory() as db:
+        name = (await api.get_user(user_id=uid, db=db, admin=admin)).username.lower()
         await api.delete_user(user_id=uid, hard=hard, db=db, admin=admin)
+        return name
 
 
-async def _reset(admin, uid: int, password: str) -> None:
+async def _reset(admin, uid: int, password: str) -> str:
     async with async_session_factory() as db:
+        name = (await api.get_user(user_id=uid, db=db, admin=admin)).username.lower()
         await api.reset_password(user_id=uid, new_password=password, db=db, admin=admin)
+        return name
 
 
 async def _ollama(admin) -> str:
@@ -102,6 +109,30 @@ async def _ollama(admin) -> str:
 async def _call(func, admin, **kw):
     async with async_session_factory() as db:
         return await func(admin=admin, db=db, **kw)
+
+
+async def _recipients(admin) -> list[int]:
+    """Same users as POST /admin/summary/send without user_id."""
+    async with async_session_factory() as db:
+        result = await db.execute(select(User.id).where(User.id != admin.id, User.is_active).order_by(User.id))
+        return list(result.scalars())
+
+
+def _send_all(run, admin) -> str:
+    """Background run: one mail per user; a cancel takes effect after the current one. Returns "sent/total"."""
+    ids, sent = uimod.run(_recipients(admin)), 0
+    log.info("UI: %s started the summary send to %s user(s)", admin.username, len(ids))
+    for i, uid in enumerate(ids):
+        if run.cancelled:
+            break
+        run.progress(100 * i / len(ids), f"{i}/{len(ids)}")
+        try:
+            sent += uimod.run(_call(api.send_summary_now, admin, user_id=uid), timeout=MAIL_TEST_TIMEOUT)["sent"]
+        except Exception:  # one broken mail configuration must not keep the others from their mail
+            log.exception("UI: summary for user %s failed", uid)
+    log.info("UI: summary send by %s ended: %s/%s%s", admin.username, sent, len(ids),
+             " (cancelled)" if run.cancelled else "")
+    return f"{sent}/{len(ids)}"
 
 
 def reload(user) -> None:
@@ -172,10 +203,12 @@ def register() -> None:
             if uid is None:
                 return
             try:
-                value = uimod.run(_toggle(user, uid, field))
+                value, name = uimod.run(_toggle(user, uid, field))
             except NotFoundError:
                 return not_found(user, uid)
             log.info("UI: %s set %s=%s for user %s", user.username, field, value, uid)
+            if field == "is_active" and not value:
+                ui.logout(name)
             ui.set("me.a.sel", uid)
             reload(user)
 
@@ -198,9 +231,10 @@ def register() -> None:
             if uid == user.id:  # del_id comes from the state, set only by delete_ask; checked again anyway
                 return ui.notify("@admin.self", level="warning")
             try:
-                uimod.run(_delete(user, uid, hard))
+                name = uimod.run(_delete(user, uid, hard))
             except NotFoundError:
                 return not_found(user, uid)
+            ui.logout(name)
             log.info("UI: %s %s user %s", user.username, "deleted" if hard else "deactivated", uid)
             if hard:
                 ui.set("me.a.sel", "")
@@ -233,13 +267,14 @@ def register() -> None:
             return ui.notify("@settings.pw_too_short", level="warning")
         uid = ui.get("me.a.rp_id")
         try:
-            uimod.run(_reset(user, uid, password))
+            name = uimod.run(_reset(user, uid, password))
         except NotFoundError:
             ui.set("me.a.rp_open", False)
             return not_found(user, uid)
         log.info("UI: %s reset the password of user %s", user.username, uid)
         ui.set("me.a.rp_open", False)
         ui.notify("@admin.reset_done", level="success")
+        ui.logout(name)  # last: it may be the own account
 
     @handler("admin.reset_cancel")
     def reset_cancel(user, data):
@@ -271,15 +306,13 @@ def register() -> None:
 
     @handler("admin.summary_send")
     def summary_send(user, data):
-        ui.notify("@settings.sending")
-        try:
-            res = uimod.run(_call(api.send_summary_now, user, user_id=None), timeout=SUMMARY_TIMEOUT)
-        except TimeoutError:
-            log.warning("UI: %s summary send still running after %s s", user.username, SUMMARY_TIMEOUT)
-            return ui.notify("@admin.summary_timeout", level="warning")
-        log.info("UI: %s sent the summary: %s/%s", user.username, res["sent"], res["total"])
-        ui.set("me.a.sent", f"{res['sent']}/{res['total']}")
-        ui.notify("@admin.summary_sent", level="success")
+        if not ui.start_run("summary", lambda run: _send_all(run, user)):
+            ui.notify("@admin.summary_running", level="warning")
+
+    @handler("admin.summary_cancel")
+    def summary_cancel(user, data):
+        if ui.cancel_run("summary"):
+            log.info("UI: %s cancelled the summary send", user.username)
 
     @handler("admin.preview")
     def preview(user, data):

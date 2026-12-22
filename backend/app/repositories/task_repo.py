@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid as _uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, select
@@ -136,6 +136,22 @@ class TaskRepository(UserScopedRepository[Task]):
         await self.db.refresh(task)
         if next_instance:
             await self.db.refresh(next_instance, ["subtasks", "task_tags"])
+        return task
+
+    async def reopen(self, task: Task) -> Task:
+        """Counterpart of complete(): also removes the follow-up instance, unless somebody worked on it."""
+        task.status, task.completed_at, task.progress_percent = "offen", None, 0
+        followers = await self.db.execute(
+            self._base_query()
+            .where(Task.parent_task_id == task.id, Task.status == "offen", Task.deleted_at.is_(None))
+            .options(selectinload(Task.subtasks))
+        )
+        for follower in followers.scalars():
+            # both columns are filled at the insert, microseconds apart; every later change moves updated_at
+            untouched = follower.updated_at - follower.created_at < timedelta(seconds=1)
+            if untouched and not follower.subtasks:
+                follower.deleted_at = datetime.now(UTC)
+        await self.db.commit()
         return task
 
 

@@ -150,6 +150,7 @@ def register() -> None:
         log.info("UI: %s changed the password", user.username)
         ui.set("me.s.pw_open", False)
         ui.notify("@settings.pw_changed", level="success")
+        ui.logout(ui.user)  # everywhere, this window too: somebody else may know the old password
 
     # ---- LLM (R62) ----
 

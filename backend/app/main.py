@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         if settings.ui_enabled:
-            ui.stop()
+            await asyncio.to_thread(ui.stop)  # it waits for a running mail send, which needs this loop
         if worker_enabled:
             await stop_worker()
         await engine.dispose()

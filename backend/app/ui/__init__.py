@@ -13,7 +13,7 @@ import logging
 import sys
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import func, make_url, select
 
 from app.core.config import settings
 from app.core.database import async_session_factory
@@ -29,7 +29,13 @@ from uikit import App
 log = logging.getLogger(__name__)
 
 TEMPLATE = Path(__file__).with_name("tasky.ui.json")
-STATE = {"me": {"role": "user"}}
+STATE = {
+    "me": {"role": "user"},
+    # shared: every user receives the background send of admin.py, so only counts, never names or addresses
+    "summary": {"running": False, "phase": "", "percent": 0, "status": "", "result": ""},
+}
+# next to the database, the one place the service may write; per user, no secrets in it
+PREFS_FILE = Path(make_url(settings.database_url).database).with_name("ui-prefs.json")
 LOCALES = {"de": "de-DE", "en": "en-US"}  # same values the React UI stores
 
 ui: App | None = None
@@ -160,6 +166,7 @@ def start(loop: asyncio.AbstractEventLoop, host: str = settings.ui_host,
     state["me"]["tab"] = 0  # main tab index; opening the reports or admin tab reloads it
     ui = App(TEMPLATE, state=state, host=host, port=port, users=lambda n, p: run(_check(n, p)))
     _register()
+    ui.keep("me.keep", PREFS_FILE)
     ui.start()
     _follow = asyncio.run_coroutine_threadsafe(tasks.follow_worker(), loop)
     return ui

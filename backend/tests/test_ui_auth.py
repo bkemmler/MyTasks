@@ -73,7 +73,8 @@ class Client:
 
 
 @pytest.fixture
-async def app_ui():
+async def app_ui(tmp_path, monkeypatch):
+    monkeypatch.setattr(ui, "PREFS_FILE", tmp_path / "ui-prefs.json")
     app = ui.start(asyncio.get_running_loop(), host="127.0.0.1", port=0)
     clients = []
     yield app, clients
@@ -92,9 +93,8 @@ def log_in(app, name, password):
     return resp
 
 
-def connect(app, clients, name, password):
-    """Log in, open the WebSocket, wait for the connect handler: me.role, then the init in the
-    user's language (first connect of a name only); c.lang is that language."""
+def open_window(app, clients, name, password):
+    """Log in and open the WebSocket; returns after the first init, before the connect handler ran."""
     resp = log_in(app, name, password)
     assert resp.status == 303, resp.status
     c = Client(app.port, cookie=resp.getheader("Set-Cookie").split(";")[0])
@@ -102,9 +102,21 @@ def connect(app, clients, name, password):
     clients.append(c)
     c.send({"type": "hello", "protocol": 1, "renderer": "web"})
     assert c.recv()["type"] == "init"
+    return c
+
+
+def connect(app, clients, name, password):
+    """open_window, then wait for the connect handler: me.role, then the init in the user's
+    language (first connect of a name only); c.lang is that language."""
+    c = open_window(app, clients, name, password)
     c.until(lambda m: m["type"] == "patch" and m["ops"][0]["path"] == "me.role")
     c.lang = c.until(lambda m: m["type"] == "init")["lang"]
     return c
+
+
+def logged_out(c):
+    """uikit ended this window's session."""
+    c.until(lambda m: m["type"] == "error" and m["code"] == "logged_out", limit=50)
 
 
 async def _user(username):

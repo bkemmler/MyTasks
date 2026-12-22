@@ -25,8 +25,8 @@ app_ui = test_ui_auth.app_ui  # reuse the fixture
 INBOX = 4
 
 
-def rows(c):
-    c.send({"type": "rows_request", "id": "tasks", "offset": 0, "count": 100})
+def rows(c, sort=None):
+    c.send({"type": "rows_request", "id": "tasks", "offset": 0, "count": 100} | ({"sort": sort} if sort else {}))
     return c.until(lambda m: m["type"] == "rows" and not m.get("reset"))["rows"]
 
 
@@ -71,8 +71,8 @@ async def test_capture_creates_tasks_only_for_the_caller(app_ui):
         a.until(lambda m: m["type"] == "patch" and m["ops"][0] == {"path": "me.capture_len", "value": 12})
         a.event("capture.send")
         assert a.until(lambda m: m["type"] == "notify")["text"] == "@capture.done"
-        change(a, "me.view", INBOX)
-        change(b, "me.view", INBOX)
+        change(a, "me.keep.view", INBOX)
+        change(b, "me.keep.view", INBOX)
         anna_rows = rows(a)
         assert [(r["title"], r["hints"]) for r in anna_rows] == [("Milch kaufen", ["✦"])]
         assert rows(b) == []  # tenant isolation of the row provider
@@ -119,14 +119,14 @@ async def test_priority_review_reparse_delete(app_ui):
 
     def scenario():
         a = connect(app, clients, "anna", "anna-password-1")
-        change(a, "me.view", INBOX)
-        assert rows(a)[0]["hints"] == ["⚠"]
+        change(a, "me.keep.view", INBOX)
+        assert rows(a)[0]["review"] == "⚠"
         change(a, "me.sel", uuid)
         a.event("task.prio1")
         reloaded(a)
         a.event("task.confirm_review", {"row_key": uuid})
         reloaded(a)
-        assert [(r["prio"], r["hints"]) for r in rows(a)] == [("P1", [])]
+        assert [(r["prio"], r["review"]) for r in rows(a)] == [("P1", "")]
         a.event("task.reparse")
         assert a.until(lambda m: m["type"] == "notify")["text"] == "@task.reparse_started"
         a.event("task.delete_ask")
@@ -150,12 +150,11 @@ async def test_filters_and_sort(app_ui):
 
     def scenario():
         a = connect(app, clients, "anna", "anna-password-1")
-        change(a, "me.view", 6)  # all
-        change(a, "me.f.sort", "title")
-        assert [r["title"] for r in rows(a)] == ["Auto waschen", "Zahnarzt anrufen"]
-        change(a, "me.f.sort", "priority")
+        change(a, "me.keep.view", 6)  # all
+        by_prio = {"key": "prio", "dir": "asc"}
+        assert [r["title"] for r in rows(a, by_prio)] == ["Auto waschen", "Zahnarzt anrufen"]
         change(a, "me.f.done", True)
-        assert [r["title"] for r in rows(a)] == ["Auto waschen", "Zahnarzt anrufen", "Alt"]
+        assert [r["title"] for r in rows(a, by_prio)] ==["Auto waschen", "Zahnarzt anrufen", "Alt"]
         change(a, "me.f.search", "WACHS")  # description counts, case-insensitive
         assert [r["title"] for r in rows(a)] == ["Auto waschen"]
         change(a, "me.f.search", "")
@@ -194,7 +193,7 @@ async def test_deactivated_user_gets_no_rows_and_cannot_capture(app_ui):
     await _deactivate("anna")
 
     def scenario():
-        change(a, "me.view", INBOX)
+        change(a, "me.keep.view", INBOX)
         assert rows(a) == []
         change(a, "me.capture", "Neu")
         a.event("capture.send")

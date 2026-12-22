@@ -1,8 +1,8 @@
 # Framework gaps (uikit) found by tasky
 
-uikit commit used: `560d81f` (first check: `ac8d53a`). Nothing here is rebuilt inside tasky; each gap lists the interim workaround.
+uikit commit used: `0aa22df` (0.11.0; first check: `ac8d53a`). Nothing here is rebuilt inside tasky; each gap lists the interim workaround.
 
-**Still open: G3, G4, G5, G6, G7, G8, G10, G11, G12, G13, G14, G15** None of them blocks the switch any more (G1 and G2 were closed by package E1); G3, G5 and G13 lose a feature, the rest is cosmetic or rarely used.
+**Still open: G3, G4, G6, G7, G8, G10, G11, G12, G14, G16.** None of them blocks tasky. uikit 0.11.0 closed G5, G13 and G15, used since tasky 1.1.0. G3 loses a feature, the rest is cosmetic or rarely used.
 
 | # | Missing | Needed for | Urgency | Workaround for now |
 |---|---|---|---|---|
@@ -10,7 +10,7 @@ uikit commit used: `560d81f` (first check: `ac8d53a`). Nothing here is rebuilt i
 | ~~G2~~ | ~~Login against the app's own user DB, roles, proxy user~~ Closed by package E1: `App(users=check)` with `check(name, password) -> bool`, roles via `me.role` set in `on("uikit.connect")`, `user_header` for an authenticating proxy (README "Login option"). User management and own password change are the application's handlers on its own DB. | Login (`frontend/src/pages/Login.tsx:29-66`), admin-only parts (`App.tsx:49-52`, `Layout.tsx:150-192`), user admin (`Admin.tsx:64-176`) | closed | — |
 | G3 | Deep links / URL per view (no URL routing in `web/uikit.js`; README "Not planned for now: … deep links") | Routes `/tasks/:view`, `/reports`, `/settings`, `/admin/*` and bookmarks (`frontend/src/App.tsx:27-52`), link from a report row to its task (`Reports.tsx:195-270`) | medium | Tabs bound to `me.view`; bookmarks and shared links are lost. |
 | G4 | Narrow-window behaviour of `split` and `table` (grids now drop to fewer columns, schema `el_grid` description, `web/uikit.css` `.uk-grid`; nothing comparable for `split`) | Use on Android phones via the WebView wrapper (`android/…/MainActivity.kt:25-40`) | medium | Detail pane in a `dialog` instead of a `split` on the task list. Not verified in a browser at phone width. |
-| G5 | Interactive cells in a table: checkbox, clickable badge or button inside a cell, inline cell editing (schema `table.columns` has only key/title/width/align/sortable/visible/badges; no Tabulator cell editors in `web/uikit.js`) | Complete checkbox per row (`TaskRow.tsx:61-74`), prio cycle badge (`TaskRow.tsx:87-99`), review confirm (`TaskRow.tsx:119-127`), "reopen" in Reports (`Reports.tsx:195-270`), admin toggle badges (`Admin.tsx:134-176`); concept 9.4 "inline editierbar" | medium | `on_activate` (double-click/Enter) to complete, `context_menu` and toolbar buttons acting on `selected`. One extra click per action. |
+| ~~G5~~ | ~~Interactive cells in a table~~ Closed by uikit 0.11.0: column `edit: "checkbox"` with `on_edit`, `on_click` per column | Complete checkbox per row (`TaskRow.tsx:61-74`), prio cycle badge (`TaskRow.tsx:87-99`), review confirm (`TaskRow.tsx:119-127`), "reopen" in Reports (`Reports.tsx:195-270`), admin toggle badges (`Admin.tsx:134-176`); concept 9.4 "inline editierbar" | closed | — (used in the task list; Reports and admin table unchanged) |
 | G6 | Input kind `color` (`time` and `datetime` exist since package E1, schema `input.kind`) | Category colour picker (`Categories.tsx:29-73`) | low | `select` with a fixed list of colours, or a text input with a hex `pattern`. |
 | G7 | Free (hex) colours on text, table badges and row borders (badges and `stat.variant` only neutral/primary/success/warning/danger) | Category colour on chips and row border (`TaskRow.tsx:47-58`, `Tasks.tsx:258-288`), Ollama health dot (`Layout.tsx:116-131`) | low | Category shown as text; health as text with `tooltip`. Overdue tile is covered by `stat.variant`. |
 | G8 | Repeating elements generated from a list (no repeat element in the schema) | Category chip buttons with counts (`Tasks.tsx:258-288`) | low | Category `select` with counts in the option labels. |
@@ -18,9 +18,10 @@ uikit commit used: `560d81f` (first check: `ac8d53a`). Nothing here is rebuilt i
 | G10 | Enter-submits for multiline inputs (`web/uikit.js` input: Enter fires `on_submit` only for single-line inputs) | Capture field Enter vs Shift+Enter toggle (`CaptureInput.tsx:13-21, 46-62, 94-101`) | low | Button with `shortcut: "Ctrl+Enter"`; the user-selectable Enter mode is lost. |
 | G11 | PWA support (manifest, service worker; none in `web/`) | Install as app, offline shell (`frontend/public/manifest.json`, `frontend/public/sw.js`) | low | Android wrapper only. |
 | G12 | Own HTTP routes with path parameters (`App.route` is exact path) | `/api/v1/tasks/{uuid}/…` if external clients use the API | low | Keep FastAPI for `/api/v1` next to uikit. |
-| G13 | End a user's sessions at once with `users=check` (README: "With a function, a user you delete keeps an open session until it idles out or logs out"; `python/uikit/auth.py` shortcut comment) | Admin deactivates or deletes a user, admin resets a password (`Admin.tsx:134-176`, backend `admin/users` reset-password) | medium | Short `session_idle`, and every handler and row provider checks that `app.user` is still active in the DB and refuses otherwise. |
+| ~~G13~~ | ~~End a user's sessions at once with `users=check`~~ Closed by uikit 0.11.0: `app.logout(user)` | Admin deactivates or deletes a user, admin resets a password (`Admin.tsx:134-176`, backend `admin/users` reset-password) | closed | — (handlers still check that the user is active, for changes made through the API) |
 | G14 | Shortcuts without modifier (schema `shortcut` pattern allows single keys only for F1–F12 and Delete) | Concept 9.3 keyboard use: `x` complete, `1`–`4` priority, `t` tomorrow, `/` search; advertised in `Tasks.tsx:302-304` but not implemented in tasky today | low | Toolbar buttons with `Alt+X`, `Alt+1`…`Alt+4`, `Alt+T` acting on the selected row. |
-| G15 | Dialog width and textarea height (schema `el_dialog` has no `width`/`size`, `web/uikit.js` `dialog()` leaves `wa-dialog` at its default of about 31rem; `input` `multiline` has no `rows`) | Task detail dialog: long titles and the two-column grid are cramped (found in use after 1.0.0) | low | Title field is `multiline` (default textarea height, newlines collapsed to spaces on save); dialog stays at default width. |
+| ~~G15~~ | ~~Dialog width and textarea height~~ Closed by uikit 0.11.0: dialog `width`, input `rows` | Task detail dialog: long titles and the two-column grid are cramped (found in use after 1.0.0) | closed | — |
+| G16 | `refresh_rows` for one user from outside a handler (no `user=`, unlike `set`) | The worker changed a task: only the owner's tables need to reload (`backend/app/ui/tasks.py` `follow_worker`) | low | Every open window reloads; each still gets only its own user's rows. |
 
 ## Mapping (covered by uikit)
 
@@ -30,7 +31,7 @@ uikit commit used: `560d81f` (first check: `ac8d53a`). Nothing here is rebuilt i
 | Admin role (`App.tsx:49-52`) | `me.role` set in `on("uikit.connect")`, `visible` on tabs/menu items, check in handlers | README "Per-user state" | n/a |
 | Per-user filters, view, detail, settings forms | paths under `me.` | README "Per-user state"; protocol.md "Per-user state" | n/a |
 | Task list per user | paged `table` whose row provider filters by `app.user`, or rows under `me.` | README Python library `rows`, `user` | n/a |
-| Header nav Inbox/Review/All/Categories/Reports, Today-Tomorrow toggles (`Layout.tsx:65-114`) | `tabs` with empty `tab` children, `value` `{me.view}` + `on_change`; toggles as `button` with bound `text` | schema `el_tabs`/`el_tab`; check tool ok on `.scratch/gapcheck.ui.json` | n/a |
+| Header nav Inbox/Review/All/Categories/Reports, Today-Tomorrow toggles (`Layout.tsx:65-114`) | `tabs` with empty `tab` children, `value` `{me.keep.view}` + `on_change`; toggles as `button` with bound `text` | schema `el_tabs`/`el_tab`; check tool ok on `.scratch/gapcheck.ui.json` | n/a |
 | Admin sub-tabs (`Admin.tsx:12-32`) | `tabs`, `tab.visible` | schema `el_tab` (now native too) | n/a |
 | User dropdown Settings/Admin/Logout (`Layout.tsx:150-192`) | `menu` with submenu, `{uikit.user}`, `visible` on Admin, `uikit.logout` | schema `menu_item.visible`; README Login option | n/a |
 | Version badge (`Layout.tsx:132-134`) | `text` style `mono` | schema `el_text` | yes |
@@ -67,4 +68,4 @@ Hints (how tasky would use uikit, not gaps):
 - Android token mode injects `P-Access-Token` headers into fetch/XHR/EventSource (`android/…/inject.js`); the uikit WebSocket cannot carry them. Decision: Android uses Pangolin SSO mode only; to be confirmed by a test behind Pangolin.
 - `Reports.tsx` links to `/tasks/{uuid}`, which `App.tsx:36-38` treats as a view name: broken in tasky itself.
 - Hiding a button or menu entry is no access control: admin handlers check `app.get("me.role")` (README "Per-user state").
-- Per-user state stays in memory until restart; persistent per-user settings (language, Enter mode, filters) still belong in tasky's DB.
+- Per-user state stays in memory until restart, except what `app.keep` writes to a file (tasky: view, sorting, column widths under `me.keep`). The language stays in tasky's DB, because the mails need it too.

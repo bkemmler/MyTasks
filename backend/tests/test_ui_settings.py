@@ -15,7 +15,7 @@ from app.services import user_llm
 from app.services.user_mail import decrypt_password
 from tests import test_ui_auth
 from tests.conftest import _create_user
-from tests.test_ui_auth import _deactivate, _user, connect
+from tests.test_ui_auth import _deactivate, _user, connect, logged_out, open_window
 from tests.test_ui_tasks import change, notified
 
 app_ui = test_ui_auth.app_ui  # reuse the fixture
@@ -94,6 +94,10 @@ async def test_password_change(app_ui):
         a.event("settings.pw_save", {"secrets": {"pw_old": "anna-password-1", "pw_new": "neues-passwort-1",
                                                  "pw_new2": "neues-passwort-1"}})
         assert notified(a) == "@settings.pw_changed"
+        logged_out(a)
+        logged_out(other)  # a second login of the same user
+        open_window(app, clients, "anna", "neues-passwort-1")
+    other = await asyncio.to_thread(open_window, app, clients, "anna", "anna-password-1")
     await asyncio.to_thread(success)
     u = await _user("anna")
     assert verify_password("neues-passwort-1", u.password_hash)
