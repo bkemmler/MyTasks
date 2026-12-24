@@ -235,6 +235,8 @@ def check_template(doc: dict[str, Any], base_dir: Path, schema: dict[str, Any], 
             seen.setdefault(el["id"], path)
         if kind in WINDOW_ONLY and parent is not doc["root"]:
             errs.append(f"{path}: {kind} is only allowed directly inside the window")
+        if kind in ("table", "tree", "chart") and "label" not in el:
+            errs.append(f"warning: {path}: {kind} has no label, a screen reader cannot tell its name")
         if kind == "table":
             tables.add(el.get("id"))
             if el.get("paged") and "id" not in el:
@@ -263,6 +265,8 @@ def check_template(doc: dict[str, Any], base_dir: Path, schema: dict[str, Any], 
             errs.append(f"{path}: an input needs value (or secret: true)")
         if kind == "input" and "rows" in el and el.get("kind") != "multiline":
             errs.append(f"{path}: rows needs kind multiline")
+        if "enter_submits" in el and (el.get("kind") != "multiline" or "on_submit" not in el):
+            errs.append(f"{path}: enter_submits needs kind multiline and on_submit")
         for value in el.get("y_labels", {}) if kind == "chart" else ():
             try:
                 float(value)
@@ -274,10 +278,13 @@ def check_template(doc: dict[str, Any], base_dir: Path, schema: dict[str, Any], 
                 errs.append(f"{path}: shortcut {s} is used more than once")
             for s in sorted(set(found) & BROWSER_KEYS):
                 errs.append(f"warning: {path}: {s} does not arrive in the web, the browser keeps it")
+            for k in el.get("keys", []):
+                if len(k["key"]) == 1 and "enabled" not in k:
+                    errs.append(f"warning: {path}: key {k['key']} has no enabled, users cannot switch it off (WCAG 2.1.4)")
         if kind == "dialog" and any(k["key"] == "Escape" for k in el.get("keys", [])):
             errs.append(f"{path}: Escape closes the dialog and cannot be one of its keys")
-        if kind == "button" and "on_click" not in el and "csv" not in el:
-            errs.append(f"{path}: a button needs on_click or csv")
+        if kind == "button" and not el.keys() & {"on_click", "csv", "diagnostics"}:
+            errs.append(f"{path}: a button needs on_click, csv or diagnostics")
         if "navigates" in el:
             navigates.append((path, el["navigates"]))
         entries = [n for _k, n in walk([el.get("items"), el.get("context_menu")]) if isinstance(n, dict)]
@@ -295,7 +302,7 @@ def check_template(doc: dict[str, Any], base_dir: Path, schema: dict[str, Any], 
     texts = [v for k, v in walk(doc["root"]) if isinstance(v, str) and k not in ("pattern", "view")]
     paths = set()
     for k, v in walk(doc["root"]):
-        if isinstance(v, dict) and k in ("visible", "enabled", "active", "checked") and not v["path"].startswith("."):
+        if isinstance(v, dict) and k in ("visible", "enabled", "active", "checked", "enter_submits") and not v["path"].startswith("."):
             paths.add(v["path"])
 
     keys = sorted({t[1:] for t in texts if t.startswith("@")})
@@ -329,6 +336,33 @@ def check_template(doc: dict[str, Any], base_dir: Path, schema: dict[str, Any], 
     return errs
 
 
+def contrast(a: str, b: str) -> float:
+    """Contrast ratio of two #rrggbb colours, 1 to 21 (WCAG 2.2)."""
+    def luminance(c):
+        v = [int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def weak_contrasts(theme: dict[str, Any]) -> list[str]:
+    """Warnings for colour pairs below WCAG 2.2 AA: 4.5 for text, 3 for field borders and the focus ring."""
+    grounds = ("background", "surface", "surface_alt")
+    pairs = [(front, ground, 4.5) for front in ("text", "text_muted", "primary", "danger", "success", "warning")
+             for ground in grounds]
+    pairs += [(f"on_{name}", name, 4.5) for name in ("primary", "danger", "selection")]
+    pairs += [(front, ground, 3) for front in ("border_input", "focus") for ground in grounds]
+    found = []
+    for mode in ("light", "dark"):
+        colors = {"border_input": theme[mode]["border"], **theme[mode]}
+        for front, ground, need in pairs:
+            ratio = contrast(colors[front], colors[ground])
+            if ratio < need:
+                found.append(f"warning: {mode}: {front} on {ground} has a contrast of {int(ratio * 100) / 100}, should be at least {need}")
+    return found
+
+
 def check_file(path: Path, target: str = "web", state: Any = None) -> list[str]:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -336,7 +370,7 @@ def check_file(path: Path, target: str = "web", state: Any = None) -> list[str]:
         return [f"cannot read: {e}"]
     if isinstance(doc, dict) and "uikit_theme" in doc:
         schema = load_schema("theme.schema.json")
-        return validate(schema, doc, schema)
+        return validate(schema, doc, schema) or weak_contrasts(doc)
     return check_template(doc, path.parent, load_schema("template.schema.json"), target, state)
 
 

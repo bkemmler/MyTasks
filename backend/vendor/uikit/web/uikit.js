@@ -3,13 +3,14 @@
 // State-derived content is only ever written as text nodes or properties, never as HTML.
 /* global Tabulator, Chart */
 import * as core from './core.js';
+import * as diagnostics from './diagnostics.js';
 
 const PROTOCOL = 1;
 const FORMAT = 1; // highest template format version this renderer knows
 const FATAL = ['protocol_mismatch', 'bad_token', 'template_invalid', 'web_only'];
 const MSG = navigator.language.startsWith('de')
-  ? { lost: 'Verbindung verloren, neuer Versuch …', ended: 'Sitzung beendet. Dieses Fenster kann geschlossen werden.', error: 'Fehler', invalid: 'Ungültiger Wert', embed: 'Eingebettete Seite' }
-  : { lost: 'Connection lost, retrying …', ended: 'Session ended. You can close this window.', error: 'Error', invalid: 'Invalid value', embed: 'Embedded page' };
+  ? { lost: 'Verbindung verloren, neuer Versuch …', ended: 'Sitzung beendet. Dieses Fenster kann geschlossen werden.', error: 'Fehler', invalid: 'Ungültiger Wert', embed: 'Eingebettete Seite', expanded: 'aufgeklappt', collapsed: 'zugeklappt' }
+  : { lost: 'Connection lost, retrying …', ended: 'Session ended. You can close this window.', error: 'Error', invalid: 'Invalid value', embed: 'Embedded page', expanded: 'expanded', collapsed: 'collapsed' };
 
 const app = document.getElementById('app');
 const overlay = document.getElementById('overlay');
@@ -34,7 +35,11 @@ const send = (msg) => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   fresh = true;
-  ws.onopen = () => send({ type: 'hello', protocol: PROTOCOL, renderer: 'web', token, lang: navigator.language.slice(0, 2) });
+  ws.onopen = () => {
+    diagnostics.socket();
+    send({ type: 'hello', protocol: PROTOCOL, renderer: 'web', token, lang: navigator.language.slice(0, 2), link: linkOf(), opened });
+    opened = false;
+  };
   ws.onmessage = (e) => {
     let msg;
     try {
@@ -42,14 +47,18 @@ function connect() {
     } catch {
       return send({ type: 'error', code: 'bad_message', message: 'not JSON' });
     }
+    const handled = diagnostics.message(msg, e.data.length);
     try {
       handle(msg);
     } catch (err) {
       console.error('uikit: failed to handle', msg.type, err);
+      diagnostics.error(err);
     }
+    handled();
   };
   ws.onclose = () => {
     if (ended) return;
+    diagnostics.lost();
     show(MSG.lost);
     setTimeout(async () => {
       // login option: without a valid login the server answers the page with a redirect
@@ -67,7 +76,7 @@ function show(text) {
 
 function toLogin() {
   ended = true;
-  location.replace('/login');
+  location.replace(`/login${location.search}`); // a direct link survives the login
 }
 
 function stop(text) {
@@ -101,6 +110,12 @@ function handle(msg) {
       if (!ctx?.init.template.root.on_message) return console.warn('uikit: message for the page dropped, the window has no on_message');
       posted.push(JSON.stringify(msg.data));
       return window.postMessage(msg.data, location.origin);
+    case 'link': {
+      const search = new URLSearchParams(msg.params).toString();
+      if (sorted(search) === linkShown) return undefined;
+      linkShown = sorted(search);
+      return history[msg.push ? 'pushState' : 'replaceState'](null, '', search ? `?${search}` : location.pathname);
+    }
     case 'close':
       return stop(MSG.ended);
     case 'error':
@@ -112,6 +127,17 @@ function handle(msg) {
       return send({ type: 'error', code: 'unknown_type', message: `unknown message type ${msg.type}` });
   }
 }
+
+// Direct links (R14.28): the query of the address goes to the application, which decides what to show.
+const linkOf = () => Object.fromEntries(new URLSearchParams(location.search));
+const sorted = (search) => { const p = new URLSearchParams(search); p.sort(); return p.toString(); };
+let linkShown = sorted(location.search);
+let opened = true; // the page was just opened, not only connected again
+window.addEventListener('popstate', () => { // Back, Forward
+  if (sorted(location.search) === linkShown) return;
+  linkShown = sorted(location.search);
+  send({ type: 'link', params: linkOf() });
+});
 
 // Bridge to a script in this page such as a browser extension (on_message, R14.9): its messages
 // become events. Any script in the page can send them, so the application must not trust them.
@@ -155,6 +181,8 @@ function build(init) {
     send({ type: 'error', code: 'template_invalid', message: `renderer knows template format ${FORMAT}` });
     return stop(`${MSG.error}: template format ${init.template?.uikit}`);
   }
+  const start = performance.now();
+  diagnostics.number(init.template.root);
   ctx?.cleanup.forEach((f) => f());
   ctx = { init, state: init.state, i18n: init.i18n ?? {}, watchers: [], tables: {}, navs: {}, cleanup: [], after: [], dialogs: [], charts: new Set(), prints: new Set() };
   applyTheme(init.theme, init.mode);
@@ -162,6 +190,7 @@ function build(init) {
   app.replaceChildren(render(init.template.root, null));
   ctx.after.splice(0).forEach((f) => f()); // tables and charts need their element in the document
   overlay.hidden = true;
+  diagnostics.built(start);
   if (fresh) {
     fresh = false;
     forward();
@@ -213,7 +242,7 @@ function applyTheme(theme, mode) {
     '--wa-color-brand-fill-loud': c.primary, '--wa-color-brand-border-loud': c.primary, '--wa-color-brand-on-loud': c.on_primary,
     '--wa-color-danger-fill-loud': c.danger, '--wa-color-danger-border-loud': c.danger, '--wa-color-danger-on-loud': c.on_danger,
     '--wa-color-focus': c.focus,
-    '--wa-form-control-background-color': c.surface, '--wa-form-control-border-color': c.border,
+    '--wa-form-control-background-color': c.surface, '--wa-form-control-border-color': c.border_input ?? c.border,
     '--wa-form-control-border-radius': px(theme.radius), '--wa-panel-border-radius': px(theme.radius),
     '--wa-border-radius-s': px(theme.radius / 2), '--wa-border-radius-m': px(theme.radius), '--wa-border-radius-l': px(theme.radius * 2),
     '--wa-font-family-body': theme.font.family, '--wa-font-family-heading': theme.font.family, '--wa-font-family-code': theme.font.mono,
@@ -259,15 +288,26 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const viewOf = (el) => { const v = el.view && read(el.view); return isObject(v) ? v : {}; };
 const remember = (el, part) => !!el.view && change(el.view, { ...viewOf(el), ...part });
 
-function event(el, name, data) {
+// `it`: what the user clicked, if it is not the element itself.
+function event(el, name, data, it = el) {
+  diagnostics.used(it, el.type === 'table' && data && 'value' in data);
   if (el._index !== undefined) data = { ...data, index: el._index, indexes: el._indexes }; // inside repeat
   if (name) send({ type: 'event', name, source: el.id, data });
 }
 
-// A click on a button or menu entry `it`: save the table named by csv, send on_click.
+// A click on a button or menu entry `it`: save the table named by csv, send on_click, start or save the diagnostics.
 function click(el, it, data) {
   if (it.csv) saveCsv(it.csv);
-  event(el, it.on_click, data);
+  event(el, it.on_click, data, it);
+  if (it.diagnostics) diagnostics.toggle(tableSizes);
+}
+
+function tableSizes() {
+  const find = (el) => [...(el.type === 'table' ? [el] : []), ...(el.children ?? []).flatMap(find)];
+  return find(ctx.init.template.root).map((el) => {
+    const rows = typeof el.rows === 'string' && read(el.rows);
+    return { table: el._no, rows: Array.isArray(rows) ? rows.length : 0, columns: el.columns.length };
+  });
 }
 
 const shownColumns = (table) => table.columns.filter((c) => core.cond(c.visible, ctx.state));
@@ -310,6 +350,13 @@ const addKey = (scope, spec, fire) => spec && (scope.shortcuts ??= []).push({ sp
 const addKeys = (el, scope) => el.keys?.forEach((k) => addKey(scope, k.key,
   () => (k.enabled === undefined || core.cond(k.enabled, ctx.state)) && event(el, k.on_key, k.data)));
 
+// Keys without Ctrl/Alt belong to a field that takes text, to a select and to an open menu; and
+// holding one down must not repeat the action.
+const TEXT = 'textarea, select, wa-select, [contenteditable], '
+  + 'input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=button])';
+const keysTaken = (e) => e.repeat || e.isComposing || !!document.querySelector('wa-dropdown[open], wa-select[open]')
+  || e.composedPath().some((n) => n.matches?.(TEXT));
+
 // Shortcuts: while a dialog is open only its own work.
 document.addEventListener('keydown', (e) => {
   if (!ctx?.scope) return;
@@ -318,7 +365,7 @@ document.addEventListener('keydown', (e) => {
   if (typing && e.key === 'Delete' && !e.ctrlKey && !e.metaKey && !e.altKey) return;
   const scope = ctx.dialogs.find((d) => d.open()) ?? ctx.scope;
   const hit = scope.shortcuts?.find((k) => core.keyMatch(k.spec, e, MAC));
-  if (!hit) return;
+  if (!hit || (hit.spec.length === 1 && keysTaken(e))) return;
   e.preventDefault();
   hit.fire();
 });
@@ -351,6 +398,7 @@ function render(el, scope) {
   const node = ELEMENTS[el.type](el, scope);
   const ctl = controls.get(node) ?? node;
   if (el.id) node.dataset.uk = el.id;
+  node.ukNo = el._no; // tells the designer's preview which element was clicked
   if (el.grow) node.style.flex = `${el.grow} 1 0`;
   if (el.tooltip) bindText(el.tooltip, (v) => { node.title = v; });
   if (el.visible !== undefined) watch(core.condDeps(el.visible), () => { node.hidden = !core.cond(el.visible, ctx.state); });
@@ -383,7 +431,89 @@ function card(el, node) {
   return wrap;
 }
 
-const DATA_IMAGE = /^data:image\/(png|jpeg);base64,/;
+// --- accessibility (R14.21 ff) ---------------------------------------------
+
+// Has a screen reader read the text out. A modal dialog hides everything outside from it, so
+// every dialog has a region of its own.
+function say(node, msg) {
+  const region = node.closest('wa-dialog')?.querySelector(':scope > .uk-say') ?? document.getElementById('say');
+  region.replaceChildren(h('div', '', { textContent: msg })); // a new node: the same text is read again
+}
+const sayRegion = () => {
+  const region = h('div', 'uk-say uk-hidden');
+  region.setAttribute('aria-live', 'polite');
+  return region;
+};
+
+// The field a Web Awesome control keeps in its shadow root. The *Elements properties can link it
+// to nodes out here, ids cannot; a browser without them ignores the link.
+async function inner(ctl) {
+  await customElements.whenDefined(ctl.localName);
+  await ctl.updateComplete;
+  return ctl.shadowRoot.querySelector('[role="combobox"], input, textarea');
+}
+async function linkError(ctl, error) {
+  const field = await inner(ctl);
+  field.ariaDescribedByElements = error.hidden ? null : [error];
+  field.setAttribute('aria-invalid', String(!error.hidden));
+}
+
+// Tabulator's context menu knows no keyboard: roles, focus and keys for the one just opened.
+function menuKeys(tab, node) {
+  const from = document.activeElement;
+  const enter = () => {
+    const box = document.querySelector('.tabulator-menu:not([role])');
+    if (!box) return;
+    box.setAttribute('role', 'menu');
+    const items = [...box.querySelectorAll('.tabulator-menu-item')];
+    const sub = (it) => it?.classList.contains('tabulator-menu-item-submenu');
+    for (const it of items) {
+      it.setAttribute('role', 'menuitem');
+      it.tabIndex = -1;
+      if (it.classList.contains('tabulator-menu-item-disabled')) it.setAttribute('aria-disabled', 'true');
+      if (sub(it)) {
+        it.setAttribute('aria-haspopup', 'menu');
+        it.addEventListener('click', enter);
+      }
+    }
+    const parent = document.activeElement.closest('.tabulator-menu-item');
+    items[0]?.focus({ preventScroll: true });
+    // some browsers send this only when the menu key is released, and the focus is here by then
+    box.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); });
+    box.addEventListener('keydown', (e) => {
+      const at = items.indexOf(document.activeElement);
+      const root = tab.modules.menu.rootPopup;
+      const act = {
+        ArrowDown: () => items[(at + 1) % items.length].focus(),
+        ArrowUp: () => items[(Math.max(at, 0) + items.length - 1) % items.length].focus(),
+        Home: () => items[0].focus(),
+        End: () => items.at(-1).focus(),
+        Enter: () => items[at]?.click(),
+        ' ': () => items[at]?.click(),
+        ArrowRight: () => sub(items[at]) && items[at].click(),
+        ArrowLeft: () => {
+          if (!parent) return;
+          let popup = root;
+          while (popup.childPopup && popup.childPopup.element !== box) popup = popup.childPopup;
+          popup.childPopup?.hide();
+          parent.focus();
+        },
+        Escape: () => root?.hide(),
+        Tab: () => root?.hide(),
+      }[e.key];
+      if (!act) return;
+      e.preventDefault();
+      e.stopPropagation(); // Escape closes the menu, not the dialog around the table
+      act();
+    });
+  };
+  enter();
+  return () => { // the menu is gone: the focus goes back to where it was
+    if (document.activeElement === document.body) (from === document.body ? node : from).focus({ preventScroll: true });
+  };
+}
+
+const DATA_IMAGE =/^data:image\/(png|jpeg);base64,/;
 
 // --- elements ------------------------------------------------------------
 
@@ -429,6 +559,7 @@ const ELEMENTS = {
       const panel = h('wa-tab-panel', '', { name: `t${i}` });
       const body = h('div', 'uk-column uk-gap-m uk-tabbody');
       kids(tab, body, scope);
+      head.ukNo = panel.ukNo = tab._no;
       panel.append(body);
       group.append(head, panel);
       return head;
@@ -459,13 +590,15 @@ const ELEMENTS = {
 
   split(el, scope) {
     const split = h('wa-split-panel', '', { orientation: el.orientation ?? 'horizontal' });
+    let stacked = false; // R14.29: too narrow for two panes side by side
     const place = () => {
-      const { ratio } = viewOf(el);
+      const { ratio } = stacked ? {} : viewOf(el);
       split.position = (typeof ratio === 'number' && ratio >= 0.1 && ratio <= 0.9 ? ratio : el.ratio ?? 0.5) * 100;
     };
     if (el.view) {
-      watch([core.bindingPath(el.view)], place);
+      watch([core.bindingPath(el.view)], () => stacked || place());
       const save = () => {
+        if (stacked) return; // a height is no width to remember
         const { position } = split;
         if (!(position > 0 && position < 100)) return; // collapsed: only in this window, Enter opens it again
         const ratio = Math.round(Math.max(10, Math.min(90, position)) * 10) / 1000;
@@ -477,9 +610,26 @@ const ELEMENTS = {
       split.addEventListener('keydown', (e) => { if (onDivider(e)) start = split.position; }, true);
       split.addEventListener('keyup', (e) => onDivider(e) && save());
     } else place();
+    if (split.orientation === 'horizontal') {
+      new ResizeObserver(() => {
+        const width = split.offsetWidth;
+        if (!width || (width < 600) === stacked) return; // no width: in a hidden tab
+        stacked = !stacked;
+        split.orientation = stacked ? 'vertical' : 'horizontal';
+        split.classList.toggle('uk-stacked', stacked);
+        place();
+      }).observe(split);
+    }
     el.children.forEach((child, i) => {
       const pane = h('div', 'uk-pane', { slot: i ? 'end' : 'start' });
       pane.append(render(child, scope));
+      // the arrow keys must reach what is out of sight, not every browser cares for that itself
+      const sized = new ResizeObserver(() => {
+        if (pane.scrollHeight > pane.clientHeight || pane.scrollWidth > pane.clientWidth) pane.tabIndex = 0;
+        else pane.removeAttribute('tabindex');
+      });
+      sized.observe(pane);
+      sized.observe(pane.firstElementChild);
       split.append(pane);
     });
     return split;
@@ -562,6 +712,7 @@ const ELEMENTS = {
       error.hidden = !msg;
       error.textContent = msg;
       wrap.classList.toggle('uk-invalid', !!msg);
+      linkError(ctl, error);
     });
     const check = () => {
       const ok = wrap.hidden || ctl.disabled || core.valid(el, value());
@@ -584,11 +735,26 @@ const ELEMENTS = {
       // move it to a popup layer if a project shows suggestions at the bottom edge of a dialog.
       const list = h('div', 'uk-suggest', { hidden: true });
       list.setAttribute('role', 'listbox');
+      if (el.label) bindText(el.label, (v) => list.setAttribute('aria-label', v));
       wrap.append(list);
       let hits = [];
       let active = -1;
-      const mark = () => [...list.children].forEach((o, i) => o.setAttribute('aria-selected', String(i === active)));
-      const pick = (s) => { ctl.value = s; list.hidden = true; active = -1; };
+      let field = null;
+      const mark = () => {
+        [...list.children].forEach((o, i) => o.setAttribute('aria-selected', String(i === active)));
+        if (!field) return;
+        field.setAttribute('aria-expanded', String(!list.hidden));
+        field.ariaActiveDescendantElement = list.hidden ? null : list.children[active] ?? null;
+      };
+      inner(ctl).then((f) => {
+        field = f;
+        f.setAttribute('role', 'combobox');
+        f.setAttribute('aria-autocomplete', 'list');
+        f.ariaControlsElements = [list];
+        mark();
+      });
+      const close = () => { list.hidden = true; active = -1; mark(); };
+      const pick = (s) => { ctl.value = s; close(); };
       const show = () => {
         hits = core.suggest(read(el.suggestions), ctl.value);
         active = -1;
@@ -600,10 +766,11 @@ const ELEMENTS = {
           return option;
         }));
         list.hidden = !hits.length;
+        mark();
       };
       ctl.addEventListener('input', show);
       ctl.addEventListener('focusin', show);
-      ctl.addEventListener('focusout', () => { list.hidden = true; });
+      ctl.addEventListener('focusout', close);
       // Registered before the Enter handler below, so a marked suggestion is taken over first.
       ctl.addEventListener('keydown', (e) => {
         if (list.hidden) return;
@@ -612,7 +779,7 @@ const ELEMENTS = {
           e.preventDefault();
           active = Math.max(0, Math.min(hits.length - 1, active + step));
           mark();
-        } else if (e.key === 'Escape') list.hidden = true;
+        } else if (e.key === 'Escape') close();
         else if (e.key === 'Enter' && active >= 0) pick(hits[active]);
       });
     }
@@ -628,13 +795,22 @@ const ELEMENTS = {
         if (ctx.navs[el.navigates]?.(e.key)) e.preventDefault();
       });
     }
-    if (!multi) {
+    const submit = () => {
+      commit();
+      if (!el.on_submit) scope.submit?.();
+      else if (validate(scope)) event(el, el.on_submit, takeSecrets(scope), { type: 'submit', _no: el._no });
+    };
+    if (multi && el.on_submit) {
       ctl.addEventListener('keydown', (e) => {
-        if (e.key !== 'Enter') return;
-        commit();
-        if (!el.on_submit) scope.submit?.();
-        else if (validate(scope)) event(el, el.on_submit, takeSecrets(scope));
+        const plain = () => el.enter_submits !== undefined && core.keyMatch('Enter', e, MAC)
+          && core.cond(el.enter_submits, ctx.state) && !matchMedia('(pointer: coarse)').matches;
+        if (e.isComposing || !(core.keyMatch('Ctrl+Enter', e, MAC) || plain())) return;
+        e.preventDefault();
+        e.stopPropagation(); // the field wins over a shortcut with the same key
+        if (!e.repeat) submit();
       });
+    } else if (!multi && el.kind !== 'color') { // there Enter opens the picker
+      ctl.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
     }
     return wrap;
   },
@@ -672,6 +848,7 @@ const ELEMENTS = {
       error.hidden = !v;
       error.textContent = v;
       wrap.classList.toggle('uk-invalid', !!v);
+      linkError(ctl, error);
     });
     return wrap;
   },
@@ -738,6 +915,7 @@ const ELEMENTS = {
 
   table(el) {
     const node = h('div', 'uk-table', { tabIndex: 0 });
+    if (el.label) bindText(el.label, (v) => node.setAttribute('aria-label', v));
     const key = el.row_key ?? 'id';
     const keyOf = (row) => row.getData()[key];
     const align = { start: 'left', center: 'center', end: 'right' };
@@ -793,14 +971,15 @@ const ELEMENTS = {
       const box = row.getCell(c.key).getElement();
       const before = String(row.getData()[c.key] ?? '');
       const input = h('input', 'uk-cell-input', { value: before });
+      const clean = input.value; // without the line breaks of `before`, so leaving the cell is no edit
       input.setAttribute('aria-label', T(c.title));
       const finish = (commit, next) => {
         if (editing !== me) return;
         editing = null;
         const text = input.value;
-        const sent = commit && text !== before && edited(me.row_key, c, text);
+        const sent = commit && text !== clean && edited(me.row_key, c, text);
         box.textContent = sent ? text : before; // until restore or the application's new rows
-        if (next && (sent || text === before)) openCell(row, next);
+        if (next && (sent || text === clean)) openCell(row, next);
         hold(restore);
       };
       input.addEventListener('blur', () => finish(true));
@@ -824,6 +1003,12 @@ const ELEMENTS = {
       input.focus();
       input.select();
     };
+    // R14.27: every row has room for this many lines; the renderer never measures a text
+    const lines = el.lines ?? 1;
+    const rowHeight = ctx.init.theme.row_height + (lines - 1) * Math.round(ctx.init.theme.font.size * 1.4);
+    if (lines > 1) node.style.setProperty('--uk-lines', lines);
+    // spans, as they also go into a cell button
+    const lineCell = (cell) => h('span', 'uk-lines', { textContent: String(cell.getValue() ?? '') });
     const cellFormat = (c) => {
       if (c.edit === 'checkbox') {
         return (cell) => {
@@ -837,7 +1022,7 @@ const ELEMENTS = {
           return box;
         };
       }
-      const show = c.badges && badgeCell(c.badges);
+      const show = c.badges ? badgeCell(c) : lines > 1 && lineCell;
       if (!c.on_click) return show;
       return (cell) => {
         if ((cell.getValue() ?? '') === '') return ''; // an empty cell is no button
@@ -915,11 +1100,20 @@ const ELEMENTS = {
       disabled: () => it.enabled !== undefined && !core.cond(it.enabled, ctx.state),
       ...(it.items ? { menu: menu(it.items, k) } : { action: () => click(el, it, { row_key: k }) }),
     }));
-    const badgeCell = (map) => (cell) => {
+    const badgeCell = (c) => (cell) => {
       const box = h('span', 'uk-badges');
-      box.append(...core.badges(cell.getValue(), map).map((b) => h('span', `uk-badge uk-badge-${b.color}`, { textContent: b.text })));
+      box.append(...core.badges(cell.getValue(), typeof c.badges === 'string' ? read(c.badges) : c.badges).map((b) => {
+        const free = b.color.startsWith('#');
+        const badge = h('span', free ? 'uk-badge' : `uk-badge uk-badge-${b.color}`, { textContent: b.text });
+        if (free) badge.style.setProperty('--c', b.color);
+        return badge;
+      }));
       return box; // a node, so a cell value is never parsed as HTML
     };
+    const maps = el.columns.map((c) => c.badges).filter((m) => typeof m === 'string').map(core.bindingPath);
+    // the loaded rows of a paged table stay, they only get their colours again
+    const recolour = () => list().forEach((row) => row.reformat());
+    if (maps.length) watch(maps, () => hold(el.paged ? recolour : reload));
 
     // shortcut: a paged table loads its pages one after the other while scrolling (no jump to
     // row 80,000 without loading what is before it); replace by a windowed model if a project needs it.
@@ -927,6 +1121,7 @@ const ELEMENTS = {
       const sort = params.sort?.[0];
       const offset = ((params.page ?? 1) - 1) * size;
       pending = { offset, resolve };
+      diagnostics.requested();
       send({ type: 'rows_request', id: el.id, offset, count: size, sort: sort && { key: sort.field, dir: sort.dir } });
     });
     if (el.paged) {
@@ -968,7 +1163,7 @@ const ELEMENTS = {
         const tr = line('td', (c) => {
           const v = data[c.key];
           if (c.edit === 'checkbox') return v ? '☑' : '☐';
-          return c.badges ? badgeCell(c.badges)({ getValue: () => v }) : String(v ?? '');
+          return c.badges ? badgeCell(c)({ getValue: () => v }) : String(v ?? '');
         });
         if (el.tree && tr.firstChild) tr.firstChild.style.paddingInlineStart = `${depth(row) * 1.5 + 0.25}rem`;
         return tr;
@@ -996,19 +1191,22 @@ const ELEMENTS = {
         index: key,
         ...(fit ? {} : { height: '100%' }),
         layout: 'fitColumns',
-        rowHeight: ctx.init.theme.row_height,
+        rowHeight,
         nestedFieldSeparator: false,
+        popupContainer: node.closest('wa-dialog')?.querySelector(':scope > .uk-column') ?? false, // the page is behind the dialog
         selectableRows: false, // selection lives in the state, see rowFormatter
         columns: el.columns.map((c) => ({
           field: c.key,
           title: c.key,
           titleFormatter: () => document.createTextNode(T(c.title)), // a node, so the title is never parsed as HTML
           width: widthOf(c),
+          minWidth: c.width ? 40 : 100, // R14.29: the table scrolls sideways instead; 40 is Tabulator's own
           hozAlign: align[c.align],
           headerHozAlign: align[c.align],
           headerSort: !!c.sortable,
           sorter: () => 0, // the application sorts; this only keeps the arrow in the header
-          ...(c.badges || c.on_click || c.edit === 'checkbox' ? { formatter: cellFormat(c) } : {}),
+          ...(lines > 1 ? { vertAlign: 'middle' } : {}),
+          ...(lines > 1 || c.badges || c.on_click || c.edit === 'checkbox' ? { formatter: cellFormat(c) } : {}),
           ...(c.on_click || c.edit ? { cssClass: c.edit === 'text' ? 'uk-live uk-edit' : 'uk-live' } : {}),
           ...(c.edit === 'text' ? { cellClick: (_e, cell) => { select(keyOf(cell.getRow())); openCell(cell.getRow(), c); } } : {}),
         })),
@@ -1030,9 +1228,16 @@ const ELEMENTS = {
       tab.on('dataTreeRowCollapsed', (row) => filtering() || open.delete(keyOf(row)));
       tab.on('tableBuilt', () => {
         ready = true;
+        // a grid may only hold row groups, and Tabulator's focusable scroll box is none
+        node.querySelector('.tabulator-tableholder').setAttribute('role', 'rowgroup');
+        node.querySelector('.tabulator-table').setAttribute('role', 'presentation');
         showColumns();
         if (el.rows) tab.replaceData(rows());
+        el.columns.filter((c) => c.sortable).forEach((c) => { tab.getColumn(c.key).getElement().tabIndex = 0; });
       });
+      let menuGone;
+      tab.on('menuOpened', () => { menuGone = menuKeys(tab, node); });
+      tab.on('menuClosed', () => menuGone?.());
       // cells with a function of their own neither select nor count as a double click
       tab.on('rowClick', (e, row) => e.target.closest('.uk-live') || select(keyOf(row)));
       tab.on('rowDblClick', (e, row) => e.target.closest('.uk-live') || event(el, el.on_activate, { row_key: keyOf(row) }));
@@ -1058,22 +1263,60 @@ const ELEMENTS = {
       drops?.push(off);
     });
 
+    // What a screen reader reads of a row: the values of the visible columns, a set checkbox by its title.
+    const spoken = (row) => el.columns.filter((c) => c.visible === undefined || core.cond(c.visible, ctx.state)).map((c) => {
+      const v = row.getData()[c.key];
+      if (c.edit === 'checkbox') return v ? T(c.title) : '';
+      return c.badges ? core.badges(v, {}).map((b) => b.text).join(' ') : String(v ?? '');
+    }).filter(Boolean).join(', ');
+
     // Arrow and page keys move the selection; also from an input with navigates (ctx.navs).
     const move = (key) => {
-      const page = Math.max(1, Math.floor(node.clientHeight / ctx.init.theme.row_height) - 2); // minus header
+      const page = Math.max(1, Math.floor(node.clientHeight / rowHeight) - 2); // minus header
       const step = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page }[key];
       if (!step || !ready) return false;
       const all = list();
       const next = all[Math.max(0, Math.min(all.length - 1, all.findIndex((r) => keyOf(r) === selected) + step))];
       if (next) {
+        if (keyOf(next) !== selected) say(node, spoken(next));
         select(keyOf(next));
         tab.scrollToRow(next, 'nearest', false).catch(() => {});
       }
       return true;
     };
     if (el.id) ctx.navs[el.id] = move;
+    const openMenu = async (row) => {
+      await tab.scrollToRow(row, 'nearest', false).catch(() => {});
+      row.getElement().dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: node.getBoundingClientRect().left + 24, clientY: row.getElement().getBoundingClientRect().bottom,
+      }));
+    };
     node.addEventListener('keydown', (e) => {
       if (!ready || e.target.closest('.uk-live')) return; // the key belongs to the cell
+      const head = e.target.closest('.tabulator-col');
+      if (head) { // a sortable header
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        head.click();
+        return;
+      }
+      if (el.context_menu && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) {
+        e.preventDefault(); // not the browser's own menu
+        const row = rowOf(selected);
+        if (row) openMenu(row);
+        return;
+      }
+      if (el.tree && ['ArrowRight', 'ArrowLeft'].includes(e.key)) {
+        const row = rowOf(selected);
+        const expand = e.key === 'ArrowRight';
+        if (!row?.getTreeChildren().length) return;
+        e.preventDefault();
+        if (row.isTreeExpanded() === expand) return;
+        if (expand) row.treeExpand();
+        else row.treeCollapse();
+        say(node, expand ? MSG.expanded : MSG.collapsed);
+        return;
+      }
       if (e.key === 'F2') {
         const row = rowOf(selected);
         const c = editable()[0];
@@ -1088,6 +1331,7 @@ const ELEMENTS = {
 
   tree(el) {
     const tree = h('wa-tree', '', { selection: 'single' });
+    if (el.label) bindText(el.label, (v) => tree.setAttribute('aria-label', v));
     const ids = new Map(); // node ids may be numbers; the DOM only keeps strings
     const open = new Set();
     let first = true;
@@ -1131,7 +1375,6 @@ const ELEMENTS = {
 
   menu(el, scope) {
     const bar = h('div', 'uk-menu');
-    bar.setAttribute('role', 'menubar');
     const entries = new WeakMap();
     // hidden or inside a hidden entry: its shortcut does nothing
     const off = (node) => node.disabled || node.closest('[hidden]');
@@ -1196,7 +1439,7 @@ const ELEMENTS = {
     ctx.dialogs.push(scope);
     kids(el, body, scope);
     addKeys(el, scope);
-    dlg.append(body);
+    dlg.append(body, sayRegion());
     watch([core.bindingPath(el.open)], () => {
       dlg.open = !!read(el.open);
       if (!dlg.open) takeSecrets(scope); // closed by the application: empty secret fields
@@ -1215,7 +1458,26 @@ const ELEMENTS = {
     const node = h('div', 'uk-chart');
     const canvas = h('canvas');
     canvas.setAttribute('role', 'img');
-    node.append(canvas);
+    const table = h('table'); // the same numbers for screen readers
+    const hidden = h('div', 'uk-hidden'); // around it: a table itself ignores height and would make the page scroll
+    hidden.append(table);
+    node.append(canvas, hidden);
+    // Nodes only, no value becomes HTML.
+    const describe = () => {
+      const name = el.label ? T(el.label) : el.y.map((s) => T(s.label)).join(', ');
+      canvas.setAttribute('aria-label', name);
+      table.setAttribute('aria-label', name);
+      const shown = (v) => (el.y_labels?.[v] === undefined ? v : T(el.y_labels[v]));
+      const line = (first, cells, tag) => {
+        const tr = h('tr');
+        tr.append(h('th', '', { textContent: String(first ?? '') }), ...cells.map((v) => h(tag, '', { textContent: String(v ?? '') })));
+        return tr;
+      };
+      table.replaceChildren(
+        line('', el.y.map((s) => T(s.label)), 'th'),
+        ...(read(el.data) ?? []).map((r) => line(r[el.x], el.y.map((s) => shown(r[s.key])), 'td')),
+      );
+    };
     const pie = el.kind === 'pie';
     const data = () => {
       const c = ctx.colors;
@@ -1251,6 +1513,7 @@ const ELEMENTS = {
     };
     let chart;
     const draw = () => {
+      describe();
       if (!chart) return;
       chart.options = options();
       chart.data = data();

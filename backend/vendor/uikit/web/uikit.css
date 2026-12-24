@@ -11,6 +11,19 @@ body {
 [hidden] { display: none !important; }
 #app { height: 100%; }
 
+/* the bar of the diagnostics recording, above the overlay: it can be saved without a connection */
+@media screen {
+  body:has(> #diagnostics) { display: flex; flex-direction: column; }
+  body:has(> #diagnostics) > #app { flex: 1 1 0; min-height: 0; }
+}
+#diagnostics {
+  position: relative; z-index: 1001; flex: none;
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--uk-m);
+  padding: var(--uk-s) var(--uk-m);
+  border-top: 1px solid var(--uk-border);
+  background: var(--uk-surface);
+}
+
 #overlay {
   position: fixed; inset: 0; z-index: 1000;
   display: flex; align-items: center; justify-content: center;
@@ -90,6 +103,7 @@ button.uk-stat:focus-visible { outline: 2px solid var(--uk-focus); outline-offse
 button.uk-stat:disabled { opacity: 0.5; cursor: default; }
 .uk-stat.uk-stat-active { border-color: var(--c, var(--uk-primary)); box-shadow: inset 0 0 0 1px var(--c, var(--uk-primary)); }
 .uk-stat.uk-stat-active[data-variant] { background: color-mix(in srgb, var(--c, transparent) 14%, var(--uk-surface)); }
+.uk-stat.uk-stat-active .uk-stat-value { color: inherit; } /* on its own tint the colour would be too weak to read */
 
 /* --- tabs: let the active panel fill the height ----------------------- */
 wa-tab-group { display: flex; flex-direction: column; }
@@ -105,7 +119,9 @@ wa-tab-panel::part(base) { flex: 1 1 0; min-height: 0; display: flex; flex-direc
 
 /* --- split ------------------------------------------------------------ */
 wa-split-panel { min-height: 200px; --min: 10%; --max: 90%; }
+wa-split-panel.uk-stacked { height: 400px; min-height: 400px; } /* R14.29: panes one below the other share what grow gives, or this */
 .uk-pane { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; overflow: auto; padding: var(--uk-s); }
+.uk-pane:focus-visible { outline: 2px solid var(--uk-focus); outline-offset: -2px; }
 .uk-pane > * { flex: 1 0 auto; min-height: 0; } /* fills the pane, so children with grow (tables) get its height */
 
 /* --- dialog with a height (R3.57): the body fills it, the content scrolls or grows in it --- */
@@ -147,6 +163,8 @@ wa-dialog:not(.uk-high) wa-tab-panel[active], wa-dialog:not(.uk-high) wa-tab-pan
 .uk-cell-button:has(.uk-badge) { text-decoration: none; }
 .uk-table .tabulator-cell input[type="checkbox"]:focus-visible,
 .uk-cell-button:focus-visible { outline: 2px solid var(--uk-focus); }
+.uk-lines { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--uk-lines); min-width: 0; overflow: hidden; line-height: 1.4; white-space: pre-line; overflow-wrap: anywhere; }
+.uk-cell-button:has(.uk-lines) { min-width: 0; text-align: inherit; }
 .uk-badges { display: inline-flex; gap: var(--uk-s); }
 .uk-badge {
   --c: var(--uk-muted);
@@ -158,6 +176,16 @@ wa-dialog:not(.uk-high) wa-tab-panel[active], wa-dialog:not(.uk-high) wa-tab-pan
 .uk-badge-success { --c: var(--uk-success); }
 .uk-badge-warning { --c: var(--uk-warning); }
 .uk-badge-danger { --c: var(--uk-danger); }
+
+.uk-table .tabulator-col:focus-visible { outline: 2px solid var(--uk-focus); outline-offset: -2px; }
+.tabulator-popup-container.tabulator-menu { background: var(--uk-surface); color: var(--uk-text); border: 1px solid var(--uk-border); border-radius: var(--uk-radius); }
+.tabulator-menu .tabulator-menu-item.tabulator-menu-item:not(.tabulator-menu-item-disabled):hover,
+.tabulator-menu .tabulator-menu-item:focus { background: var(--uk-selection); color: var(--uk-on-selection); outline: none; }
+.tabulator-menu .tabulator-menu-item:focus-visible { outline: 2px solid var(--uk-focus); outline-offset: -2px; }
+wa-dialog > .uk-column { position: relative; } /* a table's menu is placed in it */
+
+/* only for screen readers */
+.uk-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* --- web only --------------------------------------------------------- */
 .uk-chart { position: relative; height: 260px; }
@@ -179,7 +207,7 @@ wa-dialog:not(.uk-high) wa-tab-panel[active], wa-dialog:not(.uk-high) wa-tab-pan
 .uk-print { display: none; }
 @media print {
   /* nothing scrolls or fills a height: everything is as long as its content */
-  html, body, #app, .uk-window, .uk-pane { height: auto; overflow: visible; }
+  html, body, #app, .uk-window, .uk-pane, wa-split-panel.uk-stacked { height: auto; overflow: visible; }
   body { background: #fff; print-color-adjust: exact; }
   .uk-body, wa-tab-group::part(body), wa-dialog::part(body) { overflow: visible; }
   /* blocks with margins: browsers break nested flex columns badly (Firefox adds dozens of empty pages) */
@@ -189,7 +217,7 @@ wa-dialog:not(.uk-high) wa-tab-panel[active], wa-dialog:not(.uk-high) wa-tab-pan
   .uk-column.uk-gap-m > * + *, .uk-pane + .uk-pane { margin-top: var(--uk-m); }
   .uk-column.uk-gap-l > * + * { margin-top: var(--uk-l); }
 
-  .uk-menu, .uk-toolbar, .uk-statusbar, #toasts, #overlay, wa-button, .uk-suggest, .uk-table,
+  .uk-menu, .uk-toolbar, .uk-statusbar, #toasts, #overlay, #diagnostics, wa-button, .uk-suggest, .uk-table,
   wa-tab:not([active]), wa-split-panel::part(divider) { display: none !important; }
 
   /* an open dialog alone; of several the one that has the keyboard */

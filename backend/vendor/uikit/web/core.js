@@ -131,10 +131,12 @@ export function suggest(list, typed) {
 }
 
 // Badges of a table cell: [{text, color}]. A list cell gives one badge per entry, an empty cell none.
+// The map may come from the state (R14.30): what is no colour there is neutral.
+const COLOR = /^(neutral|primary|success|warning|danger|#[0-9a-fA-F]{6})$/;
 export function badges(value, map) {
   const items = Array.isArray(value) ? value : [value];
-  return items.filter((v) => v !== undefined && v !== null && v !== '')
-    .map((v) => ({ text: String(v), color: Object.hasOwn(map, String(v)) ? map[String(v)] : 'neutral' }));
+  const colorOf = (key) => (Object.hasOwn(map ?? {}, key) && COLOR.test(map[key]) ? String(map[key]) : 'neutral');
+  return items.filter((v) => v !== undefined && v !== null && v !== '').map((v) => ({ text: String(v), color: colorOf(String(v)) }));
 }
 
 // Text of a table cell as the filter and the CSV file see it.
@@ -177,6 +179,8 @@ export function csv(rows, columns, titles, tree) {
 // Markdown subset -> list of blocks, for richtext. Inline parts are [{t, b, i, code, href}].
 // Does a keydown event match a template shortcut like "Ctrl+Shift+S"? Ctrl means Cmd on macOS.
 export function keyMatch(spec, e, mac) {
+  // "/" needs Shift on some keyboards (German: Shift+7), and its key position is "-" there
+  if (spec === '/') return e.key === '/' && !e.ctrlKey && !e.altKey && !e.metaKey;
   const mods = spec.split('+');
   const want = mods.pop();
   if ((mac ? e.metaKey : e.ctrlKey) !== mods.includes('Ctrl') || e.altKey !== mods.includes('Alt') || e.shiftKey !== mods.includes('Shift')) return false;
