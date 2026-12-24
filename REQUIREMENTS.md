@@ -50,6 +50,11 @@ Phase 2 (0.10.0): Serverseite in `tests/test_ui_tasks.py` getestet; 🔧 heißt 
 - 🔧 R28 Sortieren über die Spaltenköpfe Titel, Priorität, Fällig, Kategorie; Standard Fälligkeit, Eingang neueste zuerst; leere Werte immer am Ende; „Sortierung zurücksetzen“ nur bei gewählter Sortierung sichtbar. *(Reihenfolgen und Zurücksetzen getestet)*
 - 🔧 R29 Ansicht, Sortierung und Spaltenbreiten bleiben je Nutzer über einen Neustart erhalten (`ui-prefs.json` neben der Datenbank, nicht im Backup), Filter nicht. *(Neustart und Trennung der Nutzer getestet; Breiten ziehen nur Browser prüfbar)*
 
+1.2.0 (uikit 0.21.0): Browser-Klicktest offen.
+
+- 🔧 R22a Lange Titel in der Liste laufen über bis zu zwei Zeilen. *(Vorlage geprüft; Darstellung nur Browser prüfbar)*
+- 🔧 R22b Kategorien erscheinen in der Aufgabenliste in ihrer Farbe. *(Farbzuordnung je Nutzer getestet; Darstellung nur Browser prüfbar)*
+
 ## Detailansicht
 
 Phase 3 (0.11.0): Serverseite in `tests/test_ui_tasks.py` getestet; Browser-Klicktest offen.
@@ -58,11 +63,15 @@ Phase 3 (0.11.0): Serverseite in `tests/test_ui_tasks.py` getestet; Browser-Klic
 - 🔧 R30a Langer Titel im Detail-Dialog gut lesbar: Titelfeld mehrzeilig (2 Zeilen), Zeilenumbrüche werden beim Speichern zu Leerzeichen; Dialog 800 px breit, Beschreibung und Notizen 5 Zeilen. *(1.0.1, Breite und Zeilen 1.1.0; Umbruch beim Speichern getestet, Darstellung im Browser offen)*
 - 🔧 R31 Unteraufgaben anzeigen; Rohtext ein-/ausklappbar. *(Daten getestet; Ausklappen nur Browser prüfbar)*
 
+## Direkte Links
+
+- 🔧 R32 Jede Ansicht, jeder Reiter und jede offene Aufgabe hat eine eigene Adresse (`/?view=week&task=<uuid>`), auch über die Anmeldung hinweg; Zurück/Vorwärts folgen. Fremde oder unbekannte Aufgaben → „nicht gefunden“, `admin` nur für Admins. *(1.2.0; Adresse, Zurück/Vorwärts, Link über die Anmeldung, fremde Aufgabe und Admin-Reiter in `tests/test_ui_links.py` getestet; echter Browser und Android-WebView offen)*
+
 ## Kategorien
 
 Phase 4 (0.12.0): Serverseite in `tests/test_ui_categories.py` getestet; Browser-Klicktest offen.
 
-- 🔧 R40 Kategorien anlegen, umbenennen, löschen (mit Bestätigung); Farbe aus fester Farbliste (Übergang für G6). *(Anlegen, Sortierung, doppelter Name, fremde Farbe, Umbenennen mit alter Picker-Farbe, Löschen entkoppelt Aufgaben und setzt den Filter zurück, fremde Kategorie, deaktivierter Nutzer getestet)*
+- 🔧 R40 Kategorien anlegen, umbenennen, löschen (mit Bestätigung); Farbe frei wählbar (seit 1.2.0, vorher feste Liste). *(Anlegen, Sortierung, doppelter Name, ungültige Farbe, Umbenennen und Umfärben, Löschen entkoppelt Aufgaben und setzt den Filter zurück, fremde Kategorie, deaktivierter Nutzer getestet)*
 
 ## Reports
 
@@ -86,6 +95,7 @@ Phase 5 (0.13.0): Serverseite in `tests/test_ui_settings.py` getestet (Ollama un
 Phase 7 (0.15.0): Serverseite in `tests/test_ui_admin.py` getestet (Ollama, SMTP und Versand gemockt); Browser-Klicktest und echter Versand offen.
 
 - 🔧 R70 Nutzer anlegen, Admin-Recht und Aktiv umschalten, deaktivieren, endgültig löschen, Passwort zurücksetzen. *(Zu kurzes Passwort, Name doppelt ohne Groß-/Kleinschreibung, Anlegen, Umschalten, eigenes Konto gesperrt, unbekannte ID, Passwort-Reset mit Abweichung/zu kurz/Erfolg, Deaktivieren, Löschen, Nachladen beim Tab-Öffnen, Audit, Nicht-Admin und deaktivierter Admin abgewiesen getestet)*
+- ✅ R70a Endgültiges Löschen entfernt auch LLM-Einstellungen, LLM-Jobs, Korrekturen und Tags des Nutzers; ein neuer Nutzer mit wiederverwendeter ID erbt nichts, auch nicht von vor 1.2.0 gelöschten Nutzern. *(1.2.0; `tests/test_phase1.py`)*
 - 🔧 R71 Systeminfo: Status, Version, Laufzeit, Ollama-Erreichbarkeit. *(Version getestet; Ollama über die eigene LLM-Konfiguration des Admins: nicht konfiguriert/nicht erreichbar/erreichbar getestet)*
 - 🔧 R72 Mail: Testmail senden, Zusammenfassung jetzt senden, Vorschau anzeigen. *(Ungültige Adresse, Testmail, Versand an alle außer dem Admin, Vorschau als Text getestet)*
 - 🔧 R73 Zusammenfassung an alle läuft im Hintergrund mit Fortschritt; alle Admins sehen den Lauf und können abbrechen (nach der aktuellen Mail); Ergebnis „gesendet/gesamt“, Fehlergründe nur im Log; kein Fortsetzen nach Neustart. *(1.1.0; Fehler bei einem Nutzer, Abbruch getestet mit gemocktem Versand; Anzeige und echter Versand offen)*

@@ -38,6 +38,8 @@ STATE = {
 PREFS_FILE = Path(make_url(settings.database_url).database).with_name("ui-prefs.json")
 LOCALES = {"de": "de-DE", "en": "en-US"}  # same values the React UI stores
 
+TABS = ["tasks", "categories", "reports", "settings", "admin"]  # order of main_tabs; names used in addresses
+
 ui: App | None = None
 _loop: asyncio.AbstractEventLoop | None = None
 _follow = None  # concurrent Future of tasks.follow_worker()
@@ -114,6 +116,27 @@ async def _save_locale(user_id: int, locale: str) -> None:
         await db.commit()
 
 
+def _name(names: list[str], index) -> str:
+    return names[index] if index in range(len(names)) else names[0]  # the renderer is not trusted
+
+
+def show_address() -> None:
+    """Direct links (R32): /?view=week&task=<uuid> or /?view=reports, taken from the state."""
+    view = _name(TABS, ui.get("me.tab"))
+    if view == "tasks":
+        view = _name(tasks.VIEWS, ui.get("me.keep.view"))
+    task = ui.get("me.d.uuid") if ui.get("me.d.open") else ""
+    ui.link(view=view, **({"task": task} if task else {}))
+
+
+def _load_tab(user: User) -> None:
+    index = ui.get("me.tab")
+    if index == reports.REPORTS_TAB:
+        reports.on_connect(user)
+    elif index == admin.ADMIN_TAB:
+        admin.reload(user)  # does nothing for non-admins
+
+
 def _register() -> None:
     @ui.on("uikit.connect")
     def connected(data):
@@ -126,9 +149,25 @@ def _register() -> None:
         settings_tab.on_connect(user)
         reports.on_connect(user)
         admin.on_connect(user)
+        show_address()  # so that Back always leads to a named view, never to a bare /
         if user.username.lower() not in _lang_applied:  # once per login name, set_lang resends the init
             _lang_applied.add(user.username.lower())
             ui.set_lang(normalize_locale(user.locale))
+
+    @handler("uikit.link")  # address opened, Back or Forward; the values come from outside
+    def open_address(user, data):
+        view, uuid = data.get("view"), data.get("task")
+        if view in tasks.VIEWS:
+            ui.update({"me.tab": 0, "me.keep.view": tasks.VIEWS.index(view)})
+            ui.refresh_rows("tasks")
+        elif view in TABS and (view != "admin" or user.is_admin):
+            ui.set("me.tab", TABS.index(view))
+            _load_tab(user)
+        if not uuid:
+            ui.set("me.d.open", False)
+        elif not (ui.get("me.d.open") and ui.get("me.d.uuid") == uuid):  # already open: keep what was typed
+            tasks.open_detail(user, uuid)
+        show_address()  # corrects unknown values
 
     for lang in LOCALES:
         @handler(f"lang.{lang}")
@@ -138,11 +177,8 @@ def _register() -> None:
 
     @handler("main.tab")  # uikit keeps one handler per event, so the tabs share this one
     def tab(user, data):
-        index = ui.get("me.tab")
-        if index == reports.REPORTS_TAB:
-            reports.on_connect(user)
-        elif index == admin.ADMIN_TAB:
-            admin.reload(user)  # does nothing for non-admins
+        _load_tab(user)
+        show_address()
 
     tasks.register()
     categories.register()

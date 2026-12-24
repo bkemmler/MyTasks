@@ -111,6 +111,7 @@ def connect(app, clients, name, password):
     c = open_window(app, clients, name, password)
     c.until(lambda m: m["type"] == "patch" and m["ops"][0]["path"] == "me.role")
     c.lang = c.until(lambda m: m["type"] == "init")["lang"]
+    c.until(lambda m: m["type"] == "link")  # uikit's last message of a connect: the address
     return c
 
 

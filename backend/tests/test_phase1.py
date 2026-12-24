@@ -184,6 +184,46 @@ class TestAdmin:
         resp = await auth_client.delete("/api/v1/admin/users/1")
         assert resp.status_code == 204
 
+    async def test_new_user_inherits_nothing_from_a_deleted_one(self, auth_client: AsyncClient):
+        """SQLite reuses the id of a hard-deleted user."""
+        from sqlalchemy import func, select
+
+        from app.core.database import async_session_factory
+        from app.models.llm import LLMCorrection, LLMJob, UserLLMConfig
+        from app.models.tag import Tag
+
+        def leftovers(uid):
+            return [
+                UserLLMConfig(user_id=uid, ollama_base_url="http://old", ollama_model="m"),
+                LLMJob(user_id=uid, job_type="capture", payload="{}"),
+                LLMCorrection(user_id=uid, source_text="x", llm_output="x", corrected="x", changed_fields="x"),
+                Tag(user_id=uid, name="old"),
+            ]
+
+        async def left(uid):
+            async with async_session_factory() as db:
+                return [(await db.execute(select(func.count()).select_from(m).where(m.user_id == uid))).scalar_one()
+                        for m in (UserLLMConfig, LLMJob, LLMCorrection, Tag)]
+
+        async def add(rows):
+            async with async_session_factory() as db:
+                db.add_all(rows)
+                await db.commit()
+
+        async def create(name):
+            resp = await auth_client.post("/api/v1/admin/users", json={"username": name, "password": "password-1234"})
+            assert resp.status_code == 201
+            return resp.json()["id"]
+
+        old = await create("old")
+        await add([*leftovers(old), *leftovers(1)])
+        assert (await auth_client.delete(f"/api/v1/admin/users/{old}?hard=true")).status_code == 204
+        assert await left(old) == [0, 0, 0, 0]
+        assert await left(1) == [1, 1, 1, 1]  # other users keep theirs
+        await add(leftovers(old)[1:])  # left behind by a deletion before 1.2.0
+        assert await create("new") == old
+        assert await left(old) == [0, 0, 0, 0]
+
     async def test_admin_access_denied_for_non_admin(self, user_client: AsyncClient):
         resp = await user_client.get("/api/v1/admin/users")
         assert resp.status_code == 401

@@ -1,12 +1,12 @@
 """Categories tab (REQUIREMENTS.md R40): create, rename, recolour, delete with confirmation.
 
-uikit has no colour input (FRAMEWORK-GAPS.md G6): colours come from a fixed palette. A colour set
-earlier with the React picker stays as it is and shows as its hex value.
+The colour is any #rrggbb value; the badges of the task list and of this tab show it (me.c.colors).
 """
 from __future__ import annotations
 
 import json
 import logging
+import re
 
 from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError
@@ -22,24 +22,14 @@ from app.ui import tasks
 
 log = logging.getLogger(__name__)
 
-PALETTE = {  # hex -> label key; the first one is the default (as Categories.tsx)
-    "#3b82f6": "@color.blue", "#22c55e": "@color.green", "#ef4444": "@color.red",
-    "#f97316": "@color.orange", "#eab308": "@color.yellow", "#a855f7": "@color.purple",
-    "#14b8a6": "@color.teal", "#6b7280": "@color.gray",
-}
-DEFAULT_COLOR = next(iter(PALETTE))
+COLOR = re.compile(r"#[0-9a-fA-F]{6}")
+DEFAULT_COLOR = "#3b82f6"
 DEFAULTS = {
-    "name": "", "color": DEFAULT_COLOR, "colors": [{"value": h, "label": k} for h, k in PALETTE.items()],
-    "rows": [], "has_rows": False, "sel": "",
-    "e_open": False, "e_id": 0, "e_name": "", "e_color": DEFAULT_COLOR, "e_colors": [],
+    "name": "", "color": DEFAULT_COLOR,
+    "rows": [], "has_rows": False, "sel": "", "colors": {},  # colors: category name -> #rrggbb
+    "e_open": False, "e_id": 0, "e_name": "", "e_color": DEFAULT_COLOR,
     "del_open": False, "del_id": 0, "del_name": "",
 }
-
-
-def _colors(current: str | None) -> list[dict]:
-    """Palette, plus a colour outside it so the select can show it."""
-    options = DEFAULTS["colors"]
-    return options if not current or current in PALETTE else [*options, {"value": current, "label": current}]
 
 
 async def _rows(user_id: int) -> list[dict]:
@@ -53,9 +43,13 @@ async def _get(user_id: int, cid: int) -> Category:
         return await CategoryRepository(db, user_id).get_by_id(cid)
 
 
-def _check_color(color: str, current: str | None = None) -> None:
-    if color not in PALETTE and color != current:  # the renderer is not trusted
-        raise ValueError(f"colour {color!r} is not in the palette")
+def _valid_color(color) -> bool:
+    return isinstance(color, str) and COLOR.fullmatch(color) is not None
+
+
+def _check_color(color) -> None:
+    if not _valid_color(color):  # the renderer is not trusted
+        raise ValueError("colour is not #rrggbb")
 
 
 async def _create(user_id: int, name: str, color: str) -> None:
@@ -67,10 +61,10 @@ async def _create(user_id: int, name: str, color: str) -> None:
 
 
 async def _update(user_id: int, cid: int, name: str, color: str) -> None:
+    _check_color(color)
     async with async_session_factory() as db:
         repo = CategoryRepository(db, user_id)
         cat = await repo.get_by_id(cid)
-        _check_color(color, cat.color)
         await repo.update(cat, **CategoryUpdate(name=name, color=color).model_dump(exclude_none=True))
 
 
@@ -83,11 +77,15 @@ async def _delete(user_id: int, cid: int) -> None:
         await db.commit()
 
 
+def _tab_state(user) -> dict:
+    rows = uimod.run(_rows(user.id))
+    return {"me.c.rows": rows, "me.c.has_rows": bool(rows), "me.c.colors": {r["name"]: r["color"] for r in rows}}
+
+
 def _reload(user) -> None:
     """After a change: the tab, the category filter and the task table (it shows category names)."""
-    rows = uimod.run(_rows(user.id))
     options = uimod.run(tasks._categories(user.id))
-    values = {"me.c.rows": rows, "me.c.has_rows": bool(rows), "me.categories": options}
+    values = {**_tab_state(user), "me.categories": options}
     if uimod.ui.get("me.f.cat") not in [o["value"] for o in options]:
         values["me.f.cat"] = ""  # the filtered category is gone
     uimod.ui.update(values)
@@ -103,8 +101,7 @@ def _target(data) -> int | None:
 
 
 def on_connect(user) -> None:
-    rows = uimod.run(_rows(user.id))
-    uimod.ui.update({"me.c.rows": rows, "me.c.has_rows": bool(rows)})
+    uimod.ui.update(_tab_state(user))
 
 
 def register() -> None:
@@ -140,7 +137,7 @@ def register() -> None:
             ui.notify("@categories.not_found", level="warning")
             return _reload(user)
         ui.update({"me.c.sel": cid, "me.c.e_open": True, "me.c.e_id": cid, "me.c.e_name": cat.name,
-                   "me.c.e_color": cat.color or DEFAULT_COLOR, "me.c.e_colors": _colors(cat.color)})
+                   "me.c.e_color": cat.color if _valid_color(cat.color) else DEFAULT_COLOR})
         ui.focus("cat_e_name")
 
     @handler("cat.save")
@@ -153,7 +150,7 @@ def register() -> None:
             ui.set("me.c.e_open", False)
             ui.notify("@categories.not_found", level="warning")
             return _reload(user)
-        except (IntegrityError, ValueError) as e:  # duplicate name, empty name, foreign colour
+        except (IntegrityError, ValueError) as e:  # duplicate name, empty name, bad colour
             return refused(user, "update", e)
         log.info("UI: %s updated category %s", user.username, cid)
         ui.set("me.c.e_open", False)

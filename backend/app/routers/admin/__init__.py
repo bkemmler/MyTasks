@@ -1,17 +1,26 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Body, Depends, Query
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import get_current_admin_user
 from app.core.security import hash_password, naive_utc_now
+from app.models.llm import LLMCorrection, LLMJob, UserLLMConfig
+from app.models.tag import Tag
 from app.models.user import User
 from app.schemas.admin import AdminUserOut, UserCreate, UserUpdate
 from app.services.audit import audit
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+
+
+async def _purge_leftovers(db: AsyncSession, user_id: int) -> None:
+    """Rows of a user the ORM does not cascade to. SQLite hands out the id of a deleted user again,
+    so the next user would inherit them."""
+    for model in (UserLLMConfig, LLMJob, LLMCorrection, Tag):
+        await db.execute(delete(model).where(model.user_id == user_id))
 
 
 @router.get("/users", response_model=list[AdminUserOut])
@@ -47,6 +56,8 @@ async def create_user(
         must_change_password=True,
     )
     db.add(user)
+    await db.flush()
+    await _purge_leftovers(db, user.id)  # of users deleted before 1.2.0
     await db.commit()
     await db.refresh(user)
     await audit(db, "admin.user.create", user_id=admin.id, target=body.username)
@@ -109,6 +120,8 @@ async def delete_user(
 
     if hard:
         await db.delete(user)
+        await db.flush()  # tasks first, their tags refer to Tag
+        await _purge_leftovers(db, user_id)
     else:
         user.is_active = False
         user.updated_at = naive_utc_now()

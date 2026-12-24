@@ -297,6 +297,24 @@ def _shift(form_due: str, days: int, tz: str) -> str:
     return (base + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M")
 
 
+def open_detail(user, uuid: str) -> None:
+    """Open the detail dialog; a message instead if the task is unknown or belongs to someone else."""
+    ui = uimod.ui
+    try:
+        form = uimod.run(_load_form(user.id, uuid))
+    except NotFoundError:
+        ui.notify("@err.not_found", level="warning")
+        ui.refresh_rows("tasks")
+        return
+    ui.update({"me.d": form, "me.d0": {k: form[k] for k in FORM_FIELDS}, "me.sel": uuid})
+    ui.focus("d_title")
+
+
+def _close_detail() -> None:
+    uimod.ui.set("me.d.open", False)
+    uimod.show_address()
+
+
 def _clear_undo(name: str, uuid: str) -> None:
     if uimod.ui is not None and uimod.ui.get("me.undo", user=name) == uuid:
         uimod.ui.set("me.undo", "", user=name)
@@ -331,9 +349,10 @@ def register() -> None:
         ui.notify("@capture.done", level="success")
         ui.refresh_rows("tasks")
 
-    @handler("tasks.filter")
+    @handler("tasks.filter")  # view tabs and filters
     def filtered(user, data):
         ui.refresh_rows("tasks")
+        uimod.show_address()
 
     @handler("task.complete")
     def complete(user, data):
@@ -409,16 +428,9 @@ def register() -> None:
     @handler("detail.open")
     def detail_open(user, data):
         uuid = _target(data)
-        if not uuid:
-            return
-        try:
-            form = uimod.run(_load_form(user.id, uuid))
-        except NotFoundError:
-            ui.notify("@err.not_found", level="warning")
-            ui.refresh_rows("tasks")
-            return
-        ui.update({"me.d": form, "me.d0": {k: form[k] for k in FORM_FIELDS}, "me.sel": uuid})
-        ui.focus("d_title")
+        if uuid:
+            open_detail(user, uuid)
+            uimod.show_address()
 
     for days in (1, 2, 3):
         @handler(f"detail.shift{days}")
@@ -442,7 +454,7 @@ def register() -> None:
             if updates:
                 uimod.run(_save(user.id, form["uuid"], updates))
         except NotFoundError:
-            ui.set("me.d.open", False)
+            _close_detail()
             ui.notify("@err.not_found", level="warning")
             ui.refresh_rows("tasks")
             return
@@ -450,15 +462,15 @@ def register() -> None:
             log.info("UI: %s detail save refused: %s", user.username, e)
             ui.notify("@detail.bad_value", level="warning")
             return
-        ui.set("me.d.open", False)
+        _close_detail()
         if updates:
             log.info("UI: %s updated task %s (%s)", user.username, form["uuid"], ", ".join(sorted(updates)))
             ui.notify("@detail.saved", level="success")
             ui.refresh_rows("tasks")
 
-    @handler("detail.cancel")
+    @handler("detail.cancel")  # also Escape and X
     def detail_cancel(user, data):
-        ui.set("me.d.open", False)
+        _close_detail()
 
 
 async def _title(user_id: int, uuid: str) -> str:

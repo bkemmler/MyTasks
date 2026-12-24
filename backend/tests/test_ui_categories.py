@@ -45,20 +45,22 @@ async def test_create_sorted_duplicate_and_bad_colour(app_ui):
         a.event("cat.create")
         assert notified(a) == "@categories.exists"
         change(a, "me.c.name", "Neu")
-        change(a, "me.c.color", "#123456")  # not in the palette: a forged value
-        a.event("cat.create")
-        assert notified(a) == "@categories.bad_value"
+        for forged in ("red", "#12345", "#1234567", "#22c55e;x", 7):
+            change(a, "me.c.color", forged)
+            a.event("cat.create")
+            assert notified(a) == "@categories.bad_value"
     await asyncio.to_thread(scenario)
     assert await _cats("anna") == [("Zeta", "#3b82f6"), ("alpha", "#22c55e")]
+    assert app.get("me.c.colors", user="anna") == {"Zeta": "#3b82f6", "alpha": "#22c55e"}  # badge colours
     assert [r["name"] for r in app.get("me.c.rows", user="anna")] == ["alpha", "Zeta"]
     assert sorted(o["label"] for o in app.get("me.categories", user="anna")) == ["@filter.cat_all", "Zeta", "alpha"]
     assert app.get("me.c.has_rows", user="anna") is True
 
 
-async def test_rename_keeps_custom_colour_and_delete_unlinks_tasks(app_ui):
+async def test_rename_recolour_and_delete_unlinks_tasks(app_ui):
     app, clients = app_ui
     await _create_user("anna", "anna-password-1", is_admin=False)
-    cid = await _category("anna", "Arbeit")  # #888888: set earlier with the React picker
+    cid = await _category("anna", "Arbeit")  # #888888
     await _category("anna", "Privat")
     uuid = await _task("anna", title="Bericht", category_id=cid)
 
@@ -66,10 +68,12 @@ async def test_rename_keeps_custom_colour_and_delete_unlinks_tasks(app_ui):
         a = connect(app, clients, "anna", "anna-password-1")
         a.event("cat.edit", {"row_key": cid})
         patched(a, "me.c.e_open")
-        assert {"value": "#888888", "label": "#888888"} in app.get("me.c.e_colors", user="anna")
+        assert app.get("me.c.e_color", user="anna") == "#888888"
         change(a, "me.c.e_name", "Job")
+        change(a, "me.c.e_color", "#123456")
         a.event("cat.save")
         reloaded(a)
+        assert app.get("me.c.colors", user="anna") == {"Job": "#123456", "Privat": "#888888"}
         a.event("cat.edit", {"row_key": cid})
         patched(a, "me.c.e_open")
         change(a, "me.c.e_name", "Privat")
